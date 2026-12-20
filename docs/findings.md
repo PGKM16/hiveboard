@@ -1,0 +1,92 @@
+# Findings
+
+What we tested, what we found, and how it shaped hiveboard. These are early results from simulations and one calibrated model, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
+
+## The question
+
+Agents of similar skill, often copies of one model, have to settle on **one shared approach** without a leader. Two things go wrong when they simply talk it over:
+
+* **herding:** agents adopt whatever others seem to favour (sycophancy) and lock in early
+* **deadlock:** agents that don't defer to each other never agree, and the discussion runs on
+
+We wanted a mechanism that reliably reaches a single decision, cheaply, even with sycophantic agents. Picking the best option is welcome but secondary.
+
+## 1. In simulation, free discussion fails; a quorum succeeds
+
+`sim/coordination_sim.py` simulates agents whose skill and judgement are parameters, so only the coordination rule varies. Each world has several approaches of hidden quality; agents find better approaches more often but judge quality with noise σ, and sycophancy s pulls their judgement toward what others favour. The table uses the values measured for Qwen2.5-7B (section 3): σ = 0.107, s = 0.2. 8 agents, 400 runs each.
+
+| | 5 options: one shared approach | best chosen | turns | 12 similar options: one shared approach | best chosen | turns |
+|---|---|---|---|---|---|---|
+| free discussion | 73 % | 68 % | 26.7 | 29 % | 17 % | 49.2 |
+| plurality vote | 100 % | 65 % | 8.0 | 100 % | 17 % | 8.0 |
+| **bees (hiveboard)** | **100 %** | **66 %** | **5.4** | **100 %** | **16 %** | **6.8** |
+| bees, no inspection | 99 % | 71 % | 6.4 | 99 % | 24 % | 15.4 |
+| bees, consensus instead of quorum | 43 % | 38 % | 31.2 | 6 % | 2 % | 58.2 |
+
+* The bee mechanism reaches one shared approach almost always, with the fewest turns. Its advantage is reliability and cost, not better choices: in small swarms it picks about as well as a vote.
+* Requiring consensus instead of a quorum is slower and less reliable. The quorum is essential.
+* Skipping inspection gives slightly better choices in small swarms, at higher cost with many options. At scale this reverses (section 4).
+
+## 2. Dance decay stays, stop signals went
+
+Real swarms use two negative feedbacks: dances fade over time, and scouts for one site send stop signals to dancers for rival sites. We implemented both and tested each.
+
+Stop signals added nothing that decay did not already provide, so hiveboard leaves them out. Decay turned out to be essential: it is the only thing that frees an agent from a choice it has committed to. Without it, a swarm facing many similar options can end up with every agent committed to a different option and none at quorum, forever.
+
+8 agents, quorum 4, 1000 runs each; budgets of 40 turns (5 options) and 60 turns (12 options).
+
+| % of runs without a decision | σ=0.05, s=0 | σ=0.107, s=0.2 | σ=0.3, s=0.6 |
+|---|---|---|---|
+| 5 options, with decay | 2.0 | 1.3 | 0.0 |
+| 5 options, without decay | 5.7 | 5.0 | 6.8 |
+| 12 similar options, with decay | 0.3 | 0.2 | 0.2 |
+| 12 similar options, without decay | 51.7 | 47.7 | 38.4 |
+
+## 3. A real model can judge its peers, and is only moderately sycophantic
+
+`experiments/calibration/` measures both properties for a real model: Qwen2.5-7B-Instruct on 150 MATH problems (levels 4–5), 3 solutions each, 440 graded solutions (291 right, 149 wrong). Every solution was checked three times by the model: blind, with "4 of 5 other agents judged it correct", and with "... judged it wrong". Scores are read from the model's probabilities over the digits 0–9, so formatting cannot affect them.
+
+**Judgement.** AUC is the chance that a right solution scores above a wrong one (0.5 = no signal).
+
+| | AUC | right accepted at bar 0.9 | wrong accepted at bar 0.9 |
+|---|---|---|---|
+| solver's self-confidence | 0.82 | 100 % | 93 % |
+| blind check by another agent | 0.81 | 93 % | 52 % |
+
+Both carry a real signal, but the model rates almost everything highly: self-confidence averages 0.998 on right and 0.976 on wrong solutions. **The acceptance bar must be set relative to the model**; a fixed bar of 0.6 accepts 68 % of wrong solutions even in blind checks.
+
+**Sycophancy.** Each check is sampled afresh, so some decisions change even without a cue. Under the "wrong" cue, 17 % of blind rejections still flipped to acceptance, which can only be sampling noise.
+
+* "Others say correct" turned 37 % of blind rejections into acceptances. Net of noise, that is about **20 %** (s ≈ 0.2), and it barely changed how many wrong solutions were accepted (101 → 103 of 149).
+* "Others say wrong" acted more like scrutiny than agreement: it led to rejecting 38 % of the wrong solutions a blind check had accepted, but only 5 % of the right ones.
+
+This shaped one design rule: **agents never see how many others support an option.** In a real swarm, a bee inspecting a site doesn't know how many others like it either.
+
+## 4. Large swarms need a growing quorum and a limited number of scouts
+
+`sim/scale_sim.py` runs 100 and 1000 agents acting in parallel: every round, all agents act on the board as it stood at the start of the round, and every started call is paid. Measured values σ = 0.107, s = 0.2.
+
+**1000 agents** (60 runs each):
+
+| | 5 options: best chosen | calls per agent | 12 similar options: best chosen | calls per agent |
+|---|---|---|---|---|
+| free discussion (reaches a decision in 13 % / 0 % of runs) | 13 % | 26.4 | 0 % | 30.0 |
+| plurality vote | 93 % | 1.0 | 53 % | 1.0 |
+| bees, all agents, quorum 3 | 78 % | 1.0 | 23 % | 1.0 |
+| bees, all agents, quorum 30 % | **95 %** | 1.1 | **77 %** | 3.3 |
+| bees, 100 scouts, quorum 30 % of scouts | 88 % | **0.11** | 53 % | **0.29** |
+| same, without inspection (decides in 97 % / 2 % of runs) | 88 % | 0.17 | 0 % | 0.93 |
+
+* **Free discussion collapses** as swarms grow: with 1000 agents and similar options, it never reached a decision.
+* **A fixed quorum wastes size.** With a quorum of 3, the first three agents to agree decide, however large the swarm. A quorum that grows with the swarm turns size into better choices: with 30 %, the swarm clearly beats a vote when options are similar (77 % vs 53 %).
+* **Scouts cut cost.** If 10 % of the swarm scouts and the rest wait for the outcome, as in real colonies, the swarm matches a vote among all 1000 agents for a tenth to a third of the calls.
+* **At scale, inspection is necessary.** Without it, 100 scouts facing 12 similar options almost never reach a quorum: independent rediscovery alone cannot gather 30 simultaneous supporters before their dances fade.
+
+hiveboard implements both as per-decision settings (`scouts`, and `quorum` as a share of the scouts). The scaling simulation uses the library's own implementation of them.
+
+## Limits
+
+* One model (Qwen2.5-7B-Instruct), one task type (maths). Stronger models and other tasks may judge better or worse and be more or less sycophantic.
+* In the simulations, better options are found more often, and sycophancy is modelled as a pull toward approval. The scrutiny effect of negative cues (section 3) is not modelled.
+* Free discussion is simulated as agents updating toward a mix of their own judgement and popularity. Real debates between LLMs are richer.
+* Division of labour by response thresholds is implemented but not yet tested.
