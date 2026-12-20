@@ -2,7 +2,7 @@
 
 Allow agents to coordinate with reduced overhead by using the best teacher as a blueprint: Nature.
 
-hiveboard is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework (LangGraph, the OpenAI Agents SDK, Google ADK or plain API calls). So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
+hiveboard is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework: it speaks the tool formats of the OpenAI, Anthropic, Gemini and Bedrock APIs and of every OpenAI-compatible API natively (see [Use with any model](#use-with-any-model)), agents that speak MCP can join through its MCP server (see [Use from any MCP client](#use-from-any-mcp-client)), and frameworks such as LangGraph, the OpenAI Agents SDK or Google ADK can use its plain functions. So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
 
 Details for the setup can be found [below](#setup).
 
@@ -54,25 +54,146 @@ pip install git+https://github.com/PGKM16/hiveboard
 ### Quickstart
 
 ```python
-from hiveboard import Board, AgentTools, openai_tools
+from hiveboard import Board, AgentTools
 
 board = Board()
 research = board.post_task("research", "Find how the payments API paginates")
 board.post_task("code", "Write the sync job", depends_on=[research])
 design = board.post_task("design", "Choose a retry strategy", decision=True)
 
-# One AgentTools per agent. Give the model the tool schemas and run what it calls:
-tools = AgentTools(board, agent_id="agent-1")
-schemas = openai_tools()                    # or anthropic_tools()
-result = tools.call(name, arguments)        # arguments: dict or JSON string
-
-# Frameworks that wrap plain functions (LangChain, OpenAI Agents SDK, Google ADK):
-functions = tools.functions()
-
-board.get_decision(design)                  # winner and every option with its support
+tools = AgentTools(board, agent_id="agent-1")   # one per agent
+board.get_decision(design)                      # winner and every option with its support
 ```
 
-A minimal agent loop:
+### Use with any model
+
+hiveboard imports no SDK. `tools.schemas(provider)` gives the tool definitions in the API's own format, and `tools.handle(response, provider)` runs every tool the model called and returns the messages that answer it, ready to append. It reads SDK response objects and raw JSON alike. An empty list means the model called no tool.
+
+| `provider` | API | Models |
+|---|---|---|
+| `"openai"` | Chat Completions and every OpenAI-compatible API | GPT, DeepSeek, Mistral, Grok, Qwen, Llama, Kimi, GLM; Groq, Together, Fireworks, OpenRouter, Ollama, vLLM, SGLang, LM Studio |
+| `"openai_responses"` | OpenAI Responses API | GPT and o-series |
+| `"anthropic"` | Anthropic Messages API, also on Bedrock and Vertex AI | Claude |
+| `"gemini"` | Gemini API and Vertex AI (`google-genai`) | Gemini, Gemma |
+| `"bedrock"` | Amazon Bedrock Converse API | any tool-capable model on Bedrock |
+
+<details><summary>OpenAI Chat Completions, and any OpenAI-compatible API</summary>
+
+```python
+from openai import OpenAI
+client = OpenAI()   # or OpenAI(base_url=..., api_key=...) for DeepSeek, Mistral, Ollama, vLLM, OpenRouter, ...
+
+messages = [{"role": "user", "content": "Take tasks from the board until none are left."}]
+while True:
+    response = client.chat.completions.create(model=MODEL, messages=messages, tools=tools.schemas("openai"))
+    messages.append(response.choices[0].message)
+    replies = tools.handle(response, "openai")
+    if not replies:
+        break
+    messages += replies
+```
+</details>
+
+<details><summary>OpenAI Responses API</summary>
+
+```python
+items = [{"role": "user", "content": "Take tasks from the board until none are left."}]
+while True:
+    response = client.responses.create(model=MODEL, input=items, tools=tools.schemas("openai_responses"))
+    items += response.output
+    replies = tools.handle(response, "openai_responses")
+    if not replies:
+        break
+    items += replies
+```
+</details>
+
+<details><summary>Anthropic (Claude)</summary>
+
+```python
+from anthropic import Anthropic
+client = Anthropic()
+
+messages = [{"role": "user", "content": "Take tasks from the board until none are left."}]
+while True:
+    response = client.messages.create(model=MODEL, max_tokens=4096, messages=messages, tools=tools.schemas("anthropic"))
+    messages.append({"role": "assistant", "content": response.content})
+    replies = tools.handle(response, "anthropic")
+    if not replies:
+        break
+    messages += replies
+```
+</details>
+
+<details><summary>Google Gemini</summary>
+
+```python
+from google import genai
+from google.genai import types
+client = genai.Client()
+
+config = types.GenerateContentConfig(tools=tools.schemas("gemini"))
+contents = [types.Content(role="user", parts=[types.Part(text="Take tasks from the board until none are left.")])]
+while True:
+    response = client.models.generate_content(model=MODEL, contents=contents, config=config)
+    contents.append(response.candidates[0].content)
+    replies = tools.handle(response, "gemini")
+    if not replies:
+        break
+    contents += replies
+```
+</details>
+
+<details><summary>Amazon Bedrock (Converse)</summary>
+
+```python
+import boto3
+client = boto3.client("bedrock-runtime")
+
+messages = [{"role": "user", "content": [{"text": "Take tasks from the board until none are left."}]}]
+while True:
+    response = client.converse(modelId=MODEL, messages=messages, toolConfig={"tools": tools.schemas("bedrock")})
+    messages.append(response["output"]["message"])
+    replies = tools.handle(response, "bedrock")
+    if not replies:
+        break
+    messages += replies
+```
+</details>
+
+Frameworks that wrap plain Python functions (LangChain, LangGraph, the OpenAI Agents SDK, Google ADK, ...) take `tools.functions()` directly. To run a single call yourself, use `tools.call(name, arguments)`; arguments may be a dict or a JSON string.
+
+These formats are checked against the current SDKs' own types (openai, anthropic, google-genai, botocore), not yet in live runs with every model.
+
+### Use from any MCP client
+
+Agents that speak MCP (Claude Code, Codex, Gemini CLI, Cursor, VS Code, the OpenAI Agents SDK, ...) need no integration code. Start one server; it holds the swarm's board:
+
+```bash
+hiveboard-mcp --port 8765                  # or: python -m hiveboard.mcp
+```
+
+Give each agent its own address. The id in the address is how the board tells agents apart:
+
+```bash
+claude mcp add --transport http hive http://127.0.0.1:8765/mcp/agent-1     # Claude Code
+```
+
+| Client | Configuration |
+|---|---|
+| Cursor (`.cursor/mcp.json`) | `{"mcpServers": {"hive": {"url": "http://127.0.0.1:8765/mcp/agent-2"}}}` |
+| VS Code (`.vscode/mcp.json`) | `{"servers": {"hive": {"type": "http", "url": "http://127.0.0.1:8765/mcp/agent-3"}}}` |
+| Gemini CLI (`settings.json`) | `{"mcpServers": {"hive": {"httpUrl": "http://127.0.0.1:8765/mcp/agent-4"}}}` |
+| Codex (`config.toml`) | `[mcp_servers.hive]` with `url = "http://127.0.0.1:8765/mcp/agent-5"` |
+| OpenAI Agents SDK | `MCPServerStreamableHttp(params={"url": "http://127.0.0.1:8765/mcp/agent-6"})` |
+
+The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--accept-quality`) and agents cannot change them.
+
+The reviewer endpoint `/audit` serves the read-only history tools and needs the audit token the server prints at start-up (`Authorization: Bearer <token>`). Worker addresses never reach it. The server listens on this machine only. Before you open it to other machines (`--host 0.0.0.0`), set `--token` so only your agents can join, and put it behind HTTPS.
+
+From Python, `MCPServer(board, port=8765).start()` (from `hiveboard.mcp`) serves a board you have already filled with tasks. The server uses MCP's Streamable HTTP transport without sessions or event streams and has no dependencies. It was tested with Claude Code 2.1, the MCP Python SDK 2.4 and the OpenAI Agents SDK 0.28; the other client configurations follow their documentation.
+
+If your own code hands tasks to the model instead, a minimal loop:
 
 ```python
 while True:
@@ -99,7 +220,7 @@ As in a real swarm, only the scouts work on the decision. Every other agent gets
 
 ### Reviewing what happened
 
-Every change to the board is recorded: who posted, claimed, completed, proposed, assessed or decided what, and when. Humans read it with `board.history()`; a separate reviewing agent can use `AuditorTools(board)`, which is read-only. Worker agents have no access to it, because knowing what others proposed and rated would bias their own judgement.
+Every change to the board is recorded: who posted, claimed, completed, proposed, assessed or decided what, and when. Humans read it with `board.history()`; a separate reviewing agent can use `AuditorTools(board)`, which is read-only and has the same `schemas(provider)` and `handle(response, provider)`. Worker agents have no access to it, because knowing what others proposed and rated would bias their own judgement.
 
 ### Settings
 

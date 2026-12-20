@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hiveboard"
-version = "0.6.0"
+version = "0.7.0"
 description = "Coordination for LLM agent swarms modelled on honeybees: a shared board with quorum decisions and response-threshold task allocation."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -14,6 +14,9 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest"]
+
+[project.scripts]
+hiveboard-mcp = "hiveboard.mcp:main"
 
 [tool.setuptools]
 packages = ["hiveboard"]

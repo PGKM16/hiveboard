@@ -2,11 +2,14 @@
 
 Use them in one of three ways:
 
+* With a model API directly: tools.schemas(provider) gives the tool definitions, and
+  tools.handle(response, provider) runs the tools the model called and returns the messages
+  that answer it. provider is "openai" (also every OpenAI-compatible API), "openai_responses",
+  "anthropic", "gemini" or "bedrock"; see providers.py.
 * AgentTools(board, "agent-1").functions(): plain Python callables with type hints and
   docstrings, for frameworks that wrap functions (LangChain, OpenAI Agents SDK, Google ADK, ...).
-* openai_tools() / anthropic_tools(): JSON tool schemas for raw API calls, then
-  AgentTools.call(name, arguments) to run the tool the model picked.
-* TOOL_SPECS: the schemas in a neutral {name, description, parameters} form.
+* TOOL_SPECS: the schemas in a neutral {name, description, parameters} form, and
+  tools.call(name, arguments) to run one tool by name.
 
 Worker agents get AgentTools. A separate reviewing agent gets AuditorTools, which can read
 the board's history and decisions but change nothing. Workers have no access to the history:
@@ -21,6 +24,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable, Iterable, Optional, Union
 
+from . import providers
 from .board import Board, BoardError
 
 TOOL_SPECS: list[dict] = [
@@ -132,18 +136,64 @@ AUDITOR_TOOL_SPECS: list[dict] = [
 ]
 
 
+def tool_schemas(provider: str, specs: Optional[list[dict]] = None) -> list[dict]:
+    """Tool definitions in the format of `provider` (worker tools by default); see providers.PROVIDERS."""
+    return providers.to_schemas(specs or TOOL_SPECS, provider)
+
+
 def openai_tools(specs: Optional[list[dict]] = None) -> list[dict]:
-    """Tool schemas in the OpenAI Chat Completions format (worker tools by default)."""
-    return [{"type": "function", "function": dict(spec)} for spec in (specs or TOOL_SPECS)]
+    """Tool schemas in the OpenAI Chat Completions format, used by most OpenAI-compatible APIs."""
+    return tool_schemas("openai", specs)
 
 
 def anthropic_tools(specs: Optional[list[dict]] = None) -> list[dict]:
-    """Tool schemas in the Anthropic Messages API format (worker tools by default)."""
-    return [{"name": s["name"], "description": s["description"], "input_schema": s["parameters"]} for s in (specs or TOOL_SPECS)]
+    """Tool schemas in the Anthropic Messages API format."""
+    return tool_schemas("anthropic", specs)
 
 
-class AgentTools:
+def gemini_tools(specs: Optional[list[dict]] = None) -> list[dict]:
+    """Tool schemas in the Gemini API format (google-genai and Vertex AI)."""
+    return tool_schemas("gemini", specs)
+
+
+class _ToolSet:
+    """What worker and auditor tools share: schemas, dispatch by name, and model-response handling."""
+
+    specs: list[dict] = []
+
+    def functions(self) -> list[Callable[..., dict]]:
+        return [getattr(self, spec["name"]) for spec in self.specs]
+
+    def schemas(self, provider: str = "openai") -> list[dict]:
+        """Definitions of these tools in the format of `provider`."""
+        return providers.to_schemas(self.specs, provider)
+
+    def call(self, name: str, arguments: Union[dict, str, None] = None) -> dict:
+        """Run a tool by name; arguments may be a dict or a JSON string as most APIs return it."""
+        if name not in {s["name"] for s in self.specs}:
+            return {"error": f"unknown tool {name}"}
+        try:
+            args: Any = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else (arguments or {})
+        except json.JSONDecodeError as e:
+            return {"error": f"arguments are not valid JSON: {e}"}
+        try:
+            return getattr(self, name)(**args)
+        except TypeError as e:
+            return {"error": f"bad arguments for {name}: {e}"}
+
+    def handle(self, response: Any, provider: str = "openai") -> list[dict]:
+        """Run every tool the model called in `response` and return the messages that answer it.
+
+        Append the model's own turn to the conversation first, then these messages. An empty
+        list means the model called no tool. Works with SDK response objects and plain dicts.
+        """
+        return providers.handle(response, provider, self.call)
+
+
+class AgentTools(_ToolSet):
     """The board as seen by one agent."""
+
+    specs = TOOL_SPECS
 
     def __init__(self, board: Board, agent_id: str, types: Optional[Iterable[str]] = None):
         self.board = board
@@ -185,22 +235,6 @@ class AgentTools:
         """Rate a proposal you inspected, from 0 (certainly wrong) to 1 (certainly right)."""
         return self._safe(lambda: self.board.assess_candidate(self.agent_id, task_id, key, quality))
 
-    def functions(self) -> list[Callable[..., dict]]:
-        return [getattr(self, spec["name"]) for spec in TOOL_SPECS]
-
-    def call(self, name: str, arguments: Union[dict, str, None] = None) -> dict:
-        """Run a tool by name; arguments may be a dict or a JSON string as most APIs return it."""
-        if name not in {s["name"] for s in TOOL_SPECS}:
-            return {"error": f"unknown tool {name}"}
-        try:
-            args: Any = json.loads(arguments) if isinstance(arguments, str) else (arguments or {})
-        except json.JSONDecodeError as e:
-            return {"error": f"arguments are not valid JSON: {e}"}
-        try:
-            return getattr(self, name)(**args)
-        except TypeError as e:
-            return {"error": f"bad arguments for {name}: {e}"}
-
     @staticmethod
     def _safe(fn: Callable[[], dict]) -> dict:
         try:
@@ -209,7 +243,7 @@ class AgentTools:
             return {"error": str(e)}
 
 
-class AuditorTools:
+class AuditorTools(_ToolSet):
     """Read-only view of the board for a reviewing agent."""
 
     specs = AUDITOR_TOOL_SPECS
@@ -224,18 +258,3 @@ class AuditorTools:
     def get_decision(self, task_id: str) -> dict:
         """Winner and every option of a decision task."""
         return AgentTools._safe(lambda: self.board.get_decision(task_id))
-
-    def functions(self) -> list[Callable[..., dict]]:
-        return [getattr(self, spec["name"]) for spec in AUDITOR_TOOL_SPECS]
-
-    def call(self, name: str, arguments: Union[dict, str, None] = None) -> dict:
-        if name not in {s["name"] for s in AUDITOR_TOOL_SPECS}:
-            return {"error": f"unknown tool {name}"}
-        try:
-            args: Any = json.loads(arguments) if isinstance(arguments, str) else (arguments or {})
-        except json.JSONDecodeError as e:
-            return {"error": f"arguments are not valid JSON: {e}"}
-        try:
-            return getattr(self, name)(**args)
-        except TypeError as e:
-            return {"error": f"bad arguments for {name}: {e}"}

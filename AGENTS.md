@@ -15,10 +15,10 @@ The promise: agents of similar skill reach **one shared approach** reliably and 
 
 1. **Stay close to the bees, and test before adding.** New mechanisms are modelled on how real swarms work. A change goes in only if a simulation or measurement shows it helps; otherwise leave it out, with a short note on why. Complexity added "just in case" is a bug.
 2. **Workers never learn what other agents think.** Worker agents (`AgentTools`) get no history, no support counts, no ratings by others and no hint of how close an option is to the quorum. In our calibration, telling a model what others think moved its judgement; in a real swarm, a bee inspecting a site doesn't know how many others like it either. Giving workers a readable history was tried once and reverted because it weakened the system.
-3. **The history is for humans and reviewers only.** `board.history()` and the read-only `AuditorTools` exist for people and a separate reviewing agent. Worker tool descriptions do not mention logging or the history.
+3. **The history is for humans and reviewers only.** `board.history()` and the read-only `AuditorTools` exist for people and a separate reviewing agent. Worker tool descriptions and the MCP server's worker instructions do not mention logging or the history, and the MCP server's `/audit` endpoint needs a token that workers are never given.
 4. **Swarm settings belong to whoever sets up the swarm.** `quorum`, `scouts` and the other `Config` values are never exposed to worker agents, just as bees don't choose their quorum.
 5. **Honest claims.** The goal is a well-made tool with a clearly stated, evidence-backed promise, not a scientific paper. Don't claim more than the findings show; say what was measured, on which model.
-6. **Model- and framework-agnostic.** The core library has no dependencies and no framework or vendor code. Integrations go on top of `AgentTools` (plain functions plus JSON schemas).
+6. **Model- and framework-agnostic.** The core library has no dependencies and imports no framework or vendor SDK. Each model API's wire format lives in `providers.py` as plain dicts, read by key or attribute so SDK objects and raw JSON both work; a new API format goes there with a round-trip test in `tests/test_providers.py`. Everything else goes on top of `AgentTools`.
 
 ## Decisions so far, and why
 
@@ -42,6 +42,8 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 | `hiveboard/board.py` | the board: tasks, response thresholds, decisions, history |
 | `hiveboard/nest.py` | nest-site selection: sites, dances, decay, scouts, quorum |
 | `hiveboard/tools.py` | `AgentTools` for workers, `AuditorTools` for reviewers, JSON schemas |
+| `hiveboard/providers.py` | tool schemas and tool-call handling per model API (OpenAI incl. compatible APIs, OpenAI Responses, Anthropic, Gemini, Bedrock); no SDK imports |
+| `hiveboard/mcp.py` | MCP server (Streamable HTTP, stdlib only): one board for a swarm, `/mcp/<agent_id>` for workers, token-protected `/audit` for reviewers |
 | `tests/` | unit tests, run in CI on Python 3.10–3.13 |
 | `sim/coordination_sim.py` | small swarms, all mechanisms compared |
 | `sim/scale_sim.py` | 100 and 1000 agents acting in parallel; uses the library's own `scouts` and `quorum` |
@@ -68,10 +70,9 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 Ordered by importance for real use with current frontier models:
 
 1. **Pluggable key and quality.** Let users pass a function that decides when two proposals count as the same option (e.g. "which tests pass" for code) and an assessor for quality (tests, linters, a build; an LLM rating as fallback). Without this, decisions only work for short, exact answers.
-2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness; no model has yet used `AgentTools` on its own. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
-3. **Shared store and claim timeouts.** The board lives in one process. Agents in separate processes need a shared backend (SQLite first), and tasks held by crashed agents must come back.
+2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness; no model has yet used `AgentTools` on its own. The MCP server makes this easy: several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
+3. **Shared store and claim timeouts.** The board lives in one process; the MCP server lets agents in other processes reach it, but it is lost when that process stops. A persistent backend (SQLite first) is still needed, and tasks held by crashed agents must come back.
 4. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
-5. **MCP server** on top of `AgentTools`, so MCP-capable agents can use the board without integration code.
-6. **Calibrate more models and task types** with `experiments/calibration/`.
+5. **Calibrate more models and task types** with `experiments/calibration/`.
 
 Open housekeeping: reference 5 in the README (Li et al., PNAS 2026) has an incomplete volume entry.

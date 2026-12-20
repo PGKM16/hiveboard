@@ -2,7 +2,17 @@
 
 from .board import Board, BoardError, Config, Task
 from .nest import NestSiteDecision, Site
-from .tools import AUDITOR_TOOL_SPECS, TOOL_SPECS, AgentTools, AuditorTools, anthropic_tools, openai_tools
+from .providers import PROVIDERS
+from .tools import (
+    AUDITOR_TOOL_SPECS,
+    TOOL_SPECS,
+    AgentTools,
+    AuditorTools,
+    anthropic_tools,
+    gemini_tools,
+    openai_tools,
+    tool_schemas,
+)
 
 __all__ = [
     "Board",
@@ -15,7 +25,10 @@ __all__ = [
     "AuditorTools",
     "AUDITOR_TOOL_SPECS",
     "TOOL_SPECS",
+    "PROVIDERS",
+    "tool_schemas",
     "openai_tools",
     "anthropic_tools",
+    "gemini_tools",
 ]
-__version__ = "0.6.0"
+__version__ = "0.7.0"
