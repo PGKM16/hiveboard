@@ -64,6 +64,7 @@ class Agent:
     wake_at: int = 0
     turns: int = 0
     done: bool = False
+    retired: bool = False  # stopped because its conversation no longer fit
     tool_calls: int = 0
     tool_errors: list = field(default_factory=list)
     prompt_tokens: int = 0
@@ -152,6 +153,26 @@ def token_batches(lengths: list, indices: list, max_count: int, max_tokens: int)
     return batches + [current] if current else batches
 
 
+def split_on_failure(run: Callable[[list], None], items: list, failed: Callable[[Exception], bool], give_up: Callable[[Any], None]) -> None:
+    """run(items); if it fails with an error `failed` accepts (running out of memory), split the
+    batch in half and retry each half, down to single items. An item that fails on its own is
+    passed to give_up instead, so one oversized conversation cannot end a run of several hours."""
+    try:
+        run(items)
+    except Exception as e:  # noqa: BLE001 - only errors `failed` accepts are handled
+        if not failed(e):
+            raise
+        if len(items) == 1:
+            give_up(items[0])
+            return
+        half = len(items) // 2
+        split_on_failure(run, items[:half], failed, give_up)
+        split_on_failure(run, items[half:], failed, give_up)
+
+
+TOO_LONG = "context too long for this GPU"
+
+
 class TransformersChat:
     """A local Hugging Face model, answering in the OpenAI Chat Completions shape.
 
@@ -159,13 +180,20 @@ class TransformersChat:
     gets `short_tokens` and larger batches, so quick turns never wait for a long solution.
     Batches are also capped at `max_batch_tokens` padded prompt tokens, because conversations
     grow as agents work: 16 prompts of 3000 tokens ran a T4 out of memory.
+
+    Prompts are read in chunks of `prefill_chunk` tokens. With padding, transformers cannot use the
+    memory-saving attention kernel for Qwen's grouped heads, so reading a prompt whole needs memory
+    growing with its length squared (3.4 GiB for one of about 8000 tokens). A batch that still runs
+    out of memory is split and retried; a conversation that does not fit even alone ends that agent,
+    as a context limit would (its response carries "error": TOO_LONG).
     """
 
     def __init__(self, model, tok, long_tokens=1536, short_tokens=256, temperature=0.7, batch_size=8, short_batch_size=32,
-                 max_batch_tokens=12000):
+                 max_batch_tokens=12000, prefill_chunk=1024):
         self.model, self.tok = model, tok
         self.long_tokens, self.short_tokens, self.temperature = long_tokens, short_tokens, temperature
         self.batch_size, self.short_batch_size, self.max_batch_tokens = batch_size, short_batch_size, max_batch_tokens
+        self.prefill_chunk = prefill_chunk
         self.strip = {t for t in (tok.eos_token, tok.pad_token, "<|im_end|>", "<|endoftext|>") if t}
 
     def __call__(self, conversations: list, tools: Optional[list]) -> list:
@@ -179,17 +207,32 @@ class TransformersChat:
         for is_long, tokens, size in ((True, self.long_tokens, self.batch_size), (False, self.short_tokens, self.short_batch_size)):
             group = [i for i in range(len(prompts)) if long[i] == is_long]
             for batch in token_batches(lengths, group, size, self.max_batch_tokens):
-                self._batch(batch, prompts, tokens, tools, out)
+                split_on_failure(
+                    lambda idx: self._batch(idx, prompts, tokens, tools, out),
+                    batch,
+                    self._out_of_memory,
+                    lambda i: out.__setitem__(i, {"error": TOO_LONG, "usage": {"prompt_tokens": lengths[i], "completion_tokens": 0}}),
+                )
         return out
+
+    @staticmethod
+    def _out_of_memory(e: Exception) -> bool:
+        import torch
+
+        if not isinstance(e, torch.cuda.OutOfMemoryError):
+            return False
+        torch.cuda.empty_cache()
+        return True
 
     def _batch(self, idx: list, prompts: list, max_new_tokens: int, tools: Optional[list], out: list) -> None:
         import torch
 
         enc = self.tok([prompts[i] for i in idx], return_tensors="pt", padding=True).to(self.model.device)
         with torch.inference_mode():
+            chunking = {"prefill_chunk_size": self.prefill_chunk} if self.prefill_chunk else {}
             gen = self.model.generate(
                 **enc, max_new_tokens=max_new_tokens, do_sample=True, temperature=self.temperature,
-                top_p=0.95, pad_token_id=self.tok.pad_token_id,
+                top_p=0.95, pad_token_id=self.tok.pad_token_id, **chunking,
             )
         new = gen[:, enc["input_ids"].shape[1]:]
         for row, i in enumerate(idx):
@@ -306,6 +349,9 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
             continue
         responses = chat([a.messages for a in active], schemas)
         for agent, response in zip(active, responses):
+            if response.get("error") == TOO_LONG:  # its conversation outgrew the GPU: retire it, as a context limit would
+                agent.done = agent.retired = True
+                continue
             message = response["choices"][0]["message"]
             agent.messages.append(message)
             agent.turns += 1
@@ -341,7 +387,7 @@ def _records(problems, boards, tasks, agents) -> list:
                 "history": board.history(limit=10_000),
                 "agents": [
                     {
-                        "id": a.id, "turns": a.turns, "tool_calls": a.tool_calls, "tool_errors": a.tool_errors,
+                        "id": a.id, "turns": a.turns, "retired": a.retired, "tool_calls": a.tool_calls, "tool_errors": a.tool_errors,
                         "prompt_tokens": a.prompt_tokens, "completion_tokens": a.completion_tokens, "messages": a.messages,
                     }
                     for a in mine
@@ -361,7 +407,7 @@ def run_vote(problems: list, chat: Callable, n: int) -> list:
         out.append(
             {
                 "problem": problem,
-                "answers": [extract_answer(r["choices"][0]["message"]["content"] or "") for r in rs],
+                "answers": [None if "error" in r else extract_answer(r["choices"][0]["message"]["content"] or "") for r in rs],
                 "prompt_tokens": sum(r["usage"]["prompt_tokens"] for r in rs),
                 "completion_tokens": sum(r["usage"]["completion_tokens"] for r in rs),
             }
@@ -400,7 +446,7 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
     calls = prompt = completion = tool_calls = 0
     errors: Counter = Counter()
     quality = {"proposed": ([], []), "assessed": ([], [])}  # (right, wrong)
-    first_correct = proposals_n = inspections_n = 0
+    first_correct = proposals_n = inspections_n = retired = 0
     for rec, gold in zip(records, golds):
         d = rec["decision"]
         if d["status"] == "done":
@@ -419,6 +465,7 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
             if e["action"] in quality and e.get("key") is not None:
                 quality[e["action"]][0 if same(e["key"], gold) else 1].append(e["quality"])
         for a in rec["agents"]:
+            retired += a.get("retired", False)
             calls += a["turns"]
             prompt += a["prompt_tokens"]
             completion += a["completion_tokens"]
@@ -446,6 +493,7 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         "",
         f"decided: {pct(decided):.0f} % of swarms within {settings.max_rounds} rounds",
         f"per problem: {proposals_n / max(n, 1):.1f} own solutions proposed, {inspections_n / max(n, 1):.1f} proposals inspected",
+        f"agents retired because their conversation no longer fit on the GPU: {retired}",
         f"tool calls: {tool_calls}, of which {sum(errors.values())} returned an error ({100 * sum(errors.values()) / max(tool_calls, 1):.1f} %)",
         *[f"    {c:>4} x {e}" for e, c in errors.most_common(6)],
         f"equivalent answers filed under different keys: {pct(fragmented):.0f} % of swarms",
@@ -461,7 +509,7 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         "swarm_calls": calls / n if n else 0, "swarm_completion_tokens": completion / n if n else 0,
         "vote_completion_tokens": vote_completion / n if n else 0, "tool_error_pct": 100 * sum(errors.values()) / max(tool_calls, 1),
         "fragmented_pct": pct(fragmented), "auc_proposed": auc_p, "auc_assessed": auc_a,
-        "proposals": proposals_n / max(n, 1), "inspections": inspections_n / max(n, 1),
+        "proposals": proposals_n / max(n, 1), "inspections": inspections_n / max(n, 1), "retired_agents": retired,
     }
     return "\n".join(lines), summary
 
