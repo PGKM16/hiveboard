@@ -187,11 +187,21 @@ claude mcp add --transport http hive http://127.0.0.1:8765/mcp/agent-1     # Cla
 | Codex (`config.toml`) | `[mcp_servers.hive]` with `url = "http://127.0.0.1:8765/mcp/agent-5"` |
 | OpenAI Agents SDK | `MCPServerStreamableHttp(params={"url": "http://127.0.0.1:8765/mcp/agent-6"})` |
 
-The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--accept-quality`) and agents cannot change them.
+Claude Desktop starts local servers only as its own subprocess, so it connects through the bridge, which ships with hiveboard. In `claude_desktop_config.json`, give the full path of the Python that has hiveboard installed:
+
+```json
+{"mcpServers": {"hive": {"command": "/path/to/python", "args": ["-m", "hiveboard.mcp", "bridge", "http://127.0.0.1:8765/mcp/desktop-1"]}}}
+```
+
+The bridge works for any client that only speaks MCP over stdio. If the server needs a token, add `"--token", "..."` to the arguments or set `HIVEBOARD_TOKEN` in the server's `env`.
+
+The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--accept-quality`, `--claim-timeout`) and agents cannot change them.
+
+The board is kept in `hiveboard.db` (choose the file with `--board`, or `--memory` to keep nothing), so a server that is stopped or crashes carries on where it left off when started again. Its clock resumes too, so dances don't fade while the server is down. One server owns a board file at a time. A task held by an agent that stops answering goes back on the board after `--claim-timeout` seconds (30 minutes by default, `0` = never). If the agent finishes after all and nobody has taken the task over meanwhile, its result still counts.
 
 The reviewer endpoint `/audit` serves the read-only history tools and needs the audit token the server prints at start-up (`Authorization: Bearer <token>`). Worker addresses never reach it. The server listens on this machine only. Before you open it to other machines (`--host 0.0.0.0`), set `--token` so only your agents can join, and put it behind HTTPS.
 
-From Python, `MCPServer(board, port=8765).start()` (from `hiveboard.mcp`) serves a board you have already filled with tasks. The server uses MCP's Streamable HTTP transport without sessions or event streams and has no dependencies. It was tested with Claude Code 2.1, the MCP Python SDK 2.4 and the OpenAI Agents SDK 0.28; the other client configurations follow their documentation.
+From Python, `MCPServer(board, port=8765).start()` (from `hiveboard.mcp`) serves a board you have already filled with tasks. The server uses MCP's Streamable HTTP transport without sessions or event streams and has no dependencies. It was tested with Claude Code 2.1 (directly and through the bridge), the MCP Python SDK 2.4 (over HTTP and through the bridge) and the OpenAI Agents SDK 0.28; the other client configurations, Claude Desktop's included, follow their documentation.
 
 If your own code hands tasks to the model instead, a minimal loop:
 
@@ -222,6 +232,10 @@ As in a real swarm, only the scouts work on the decision. Every other agent gets
 
 Every change to the board is recorded: who posted, claimed, completed, proposed, assessed or decided what, and when. Humans read it with `board.history()`; a separate reviewing agent can use `AuditorTools(board)`, which is read-only and has the same `schemas(provider)` and `handle(response, provider)`. Worker agents have no access to it, because knowing what others proposed and rated would bias their own judgement.
 
+### Keeping a board
+
+`Board()` lives in memory. `Board.open("swarm.db")` keeps the board in a SQLite file instead: every change is saved as it happens, and opening the file again restores the board, including open decisions and dances. Call `board.close()` when done. Only one process can hold the file at a time; agents in other processes reach the board through that process, for example the MCP server.
+
 ### Settings
 
 | Setting | Default | Meaning |
@@ -231,6 +245,7 @@ Every change to the board is recorded: who posted, claimed, completed, proposed,
 | `accept_quality` | 0.5 | minimum rating (0..1) to dance for an option. Models rate generously, so set this relative to your model: for Qwen2.5-7B, 0.9 separated right from wrong far better than 0.6 |
 | `follow_half` | 8.0 | dance activity at which an agent is equally likely to follow or explore; higher values mean more independent exploration |
 | `attrition` | 0.01 | how fast dances fade, per time unit of the board's clock |
+| `claim_timeout` | None | time after which a task held by an agent that stopped answering goes back on the board (None = never) |
 | `growth_rate`, `learn_rate`, `forget_rate`, ... | | task urgency and specialisation, see `hiveboard/board.py` |
 
 `quorum` and `scouts` can also be set per decision in `post_task`.

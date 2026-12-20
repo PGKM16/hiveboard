@@ -1,8 +1,8 @@
 """Shared task board for LLM agent swarms.
 
 Agents never message each other; they only read and write the board. Every change is
-also appended to a short history that agents and humans can read (Board.history), so
-anyone can see what was tried and decided before acting. Two mechanisms from eusocial
+also appended to a history (Board.history) for humans and reviewing agents; worker agents
+never see it, because knowing what others proposed and rated would bias their judgement. Two mechanisms from eusocial
 insects run on the board:
 
 * Division of labour by response thresholds (Bonabeau et al. 1996; Theraulaz et al.
@@ -15,15 +15,19 @@ insects run on the board:
 * Collective decisions by honeybee nest-site selection (see nest.py). A decision task is
   solved by agents exploring options, dancing for good ones (with decaying strength),
   inspecting danced options, and committing at a quorum.
+
+A board lives in memory. Board.open(path) keeps it in a SQLite file instead, so it survives
+restarts (see store.py). With Config.claim_timeout set, work held by an agent that stopped
+answering goes back on the board.
 """
 
 from __future__ import annotations
 
-import itertools
+import os
 import random
 import threading
 import time
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Callable, Iterable, Optional
 
 from .nest import NestSiteDecision
@@ -47,6 +51,8 @@ class Config:
     dance_max: float = 1.0  # dance strength for a perfect site
     attrition: float = 0.01  # dance strength lost per time unit
     follow_half: float = 8.0  # total dance strength at which following is a coin flip (calibrated: 8 best)
+    # crashed agents
+    claim_timeout: Optional[float] = None  # time after which a claimed task or decision action goes back; None = never
 
 
 @dataclass
@@ -62,6 +68,9 @@ class Task:
     result: Optional[str] = None
     nest: Optional[NestSiteDecision] = None  # set on decision tasks
     pending: dict[str, dict] = field(default_factory=dict)  # decision tasks: agent -> handed-out action
+    claimed_at: Optional[float] = None
+    expired_by: Optional[str] = None  # work tasks: agent whose claim timed out; may still finish it
+    expired: dict[str, dict] = field(default_factory=dict)  # decision tasks: timed-out actions, still accepted
 
     @property
     def decision(self) -> bool:
@@ -78,6 +87,7 @@ class Board:
         config: Optional[Config] = None,
         clock: Callable[[], float] = time.monotonic,
         rng: Optional[random.Random] = None,
+        store=None,
     ):
         self.config = config or Config()
         self._clock = clock
@@ -85,8 +95,43 @@ class Board:
         self._lock = threading.RLock()
         self._tasks: dict[str, Task] = {}
         self._thresholds: dict[str, dict[str, float]] = {}
-        self._ids = itertools.count(1)
+        self._next_id = 1
         self._history: list[dict] = []
+        self._store = store
+        self._moved: set[str] = set()  # agents whose thresholds changed since the last save
+
+    @classmethod
+    def open(cls, path: str, config: Optional[Config] = None, rng: Optional[random.Random] = None) -> "Board":
+        """A board kept in the SQLite file at `path`: loaded if the file exists, created otherwise.
+
+        `config` replaces the saved default settings (decisions already posted keep theirs);
+        without it the saved settings are used. The board's clock resumes where it stopped,
+        so time while no process had the board open does not count (dances do not fade).
+        """
+        from .store import SQLiteStore
+
+        store = SQLiteStore(os.fspath(path))
+        saved = store.load()
+        if saved is None:
+            board = cls(config, rng=rng, store=store)
+        else:
+            start, offset = time.monotonic(), saved["now"]
+            board = cls(
+                config or Config(**saved["config"]),
+                clock=lambda: offset + (time.monotonic() - start),
+                rng=rng,
+                store=store,
+            )
+            board._restore(saved)
+        store.save_config(board.config)
+        return board
+
+    def close(self) -> None:
+        """Release the board file (nothing to do for a board in memory)."""
+        with self._lock:
+            if self._store is not None:
+                self._store.close()
+                self._store = None
 
     # ------------------------------------------------------------------ posting
 
@@ -121,7 +166,8 @@ class Board:
                 )
             except ValueError as e:
                 raise BoardError(str(e)) from None
-            tid = f"t{next(self._ids)}"
+            tid = f"t{self._next_id}"
+            self._next_id += 1
             self._tasks[tid] = Task(tid, type, description, float(priority), deps, self._clock(), nest=nest)
             self._record(agent_id, "posted", tid, type=type, decision=decision, description=description[:200])
             return tid
@@ -140,6 +186,7 @@ class Board:
         allowed = set(types) if types is not None else None
         with self._lock:
             now = self._clock()
+            self._expire(now)
             options = [
                 (self._stimulus(t, now), t)
                 for t in self._tasks.values()
@@ -153,10 +200,11 @@ class Board:
                     action = task.nest.next_action(agent_id)
                     if action is None:
                         continue
-                    task.pending[agent_id] = action
+                    task.pending[agent_id] = {**action, "at": now}
+                    task.expired.pop(agent_id, None)
                     self._record(agent_id, action["action"] + "s", task.id, **({"key": action["key"]} if "key" in action else {}))
                     return self._decision_view(task, action)
-                task.status, task.claimed_by = "claimed", agent_id
+                task.status, task.claimed_by, task.claimed_at, task.expired_by = "claimed", agent_id, now, None
                 self._record(agent_id, "claimed", task.id)
                 return self._view(task)
             return None
@@ -169,7 +217,7 @@ class Board:
             if success:
                 task.status, task.result = "done", result
             else:
-                task.status, task.claimed_by = "open", None
+                task.status, task.claimed_by, task.claimed_at = "open", None, None
             self._record(agent_id, "completed" if success else "failed", task.id)
             return {"task_id": task.id, "status": task.status}
 
@@ -177,11 +225,13 @@ class Board:
         """Give a claimed task (or a handed-out decision action) back, without learning."""
         with self._lock:
             task = self._tasks.get(task_id)
-            if task is not None and task.decision and task.pending.pop(agent_id, None) is not None:
+            if task is not None and task.decision and (
+                task.pending.pop(agent_id, None) or task.expired.pop(agent_id, None)
+            ) is not None:
                 self._record(agent_id, "released", task.id)
                 return {"task_id": task.id, "status": task.status}
             task = self._claimed(task_id, agent_id)
-            task.status, task.claimed_by = "open", None
+            task.status, task.claimed_by, task.claimed_at = "open", None, None
             self._record(agent_id, "released", task.id)
             return {"task_id": task.id, "status": task.status}
 
@@ -273,10 +323,29 @@ class Board:
     # ------------------------------------------------------------------ internals
 
     def _record(self, agent_id: Optional[str], action: str, task_id: str, **details) -> None:
-        self._history.append(
-            {"seq": len(self._history) + 1, "time": self._clock(), "agent": agent_id, "action": action,
-             "task_id": task_id, **details}
-        )
+        """Append to the history. Every change to the board ends here, so this also saves it."""
+        now = self._clock()
+        event = {"seq": len(self._history) + 1, "time": now, "agent": agent_id, "action": action, "task_id": task_id, **details}
+        self._history.append(event)
+        if self._store is not None:
+            moved = {a: self._thresholds[a] for a in self._moved}
+            self._store.save(now, self._next_id, self._task_state(self._tasks[task_id]), moved, event)
+        self._moved.clear()
+
+    def _expire(self, now: float) -> None:
+        """Hand back claims and decision actions held longer than claim_timeout."""
+        limit = self.config.claim_timeout
+        if limit is None:
+            return
+        for task in self._tasks.values():
+            if task.status == "claimed" and now - task.claimed_at > limit:
+                agent = task.claimed_by
+                task.status, task.claimed_by, task.claimed_at, task.expired_by = "open", None, None, agent
+                self._record(None, "expired", task.id, held_by=agent)
+            for agent, action in list(task.pending.items()):
+                if now - action["at"] > limit:
+                    task.expired[agent] = task.pending.pop(agent)
+                    self._record(None, "expired", task.id, held_by=agent)
 
     def _learn(self, agent_id: str, task_type: str, success: bool) -> None:
         c = self.config
@@ -286,6 +355,7 @@ class Board:
                 own[other] = min(c.max_threshold, own[other] + c.forget_rate)
         theta = self.threshold(agent_id, task_type) + (-c.learn_rate if success else c.learn_rate)
         own[task_type] = min(c.max_threshold, max(c.min_threshold, theta))
+        self._moved.add(agent_id)
 
     def _stimulus(self, task: Task, now: float) -> float:
         c = self.config
@@ -309,6 +379,8 @@ class Board:
             raise BoardError(f"unknown task {task_id}")
         if task.decision:
             raise BoardError(f"{task_id} is a decision task: use submit_candidate or assess_candidate")
+        if task.status == "open" and task.expired_by == agent_id:
+            task.status, task.claimed_by, task.expired_by = "claimed", agent_id, None  # late, but nobody took it over
         if task.status != "claimed" or task.claimed_by != agent_id:
             raise BoardError(f"{task_id} is not claimed by {agent_id}")
         return task
@@ -320,12 +392,13 @@ class Board:
         if task.status != "open":
             task.pending.pop(agent_id, None)
             return task  # decided meanwhile: the report is simply not needed any more
-        action = task.pending.get(agent_id)
+        held = task.pending if agent_id in task.pending else task.expired  # late reports still count
+        action = held.get(agent_id)
         if action is None or action["action"] != kind:
             raise BoardError(f"you were not asked to {kind} on {task_id}; call claim_next")
         if key is not None and str(key) != action["key"]:
             raise BoardError(f"you were asked to inspect option {action['key']!r}, not {key!r}")
-        del task.pending[agent_id]
+        del held[agent_id]
         return task
 
     def _after_nest(self, task: Task, agent_id: str) -> dict:
@@ -334,6 +407,7 @@ class Board:
             site = nest.sites[nest.winner]
             task.status, task.result = "done", site.contents[0][1]
             task.pending.clear()
+            task.expired.clear()
             for discoverer in site.discoverers:
                 self._learn(discoverer, task.type, True)
             self._record(None, "decided", task.id, key=nest.winner, supporters=len(nest.advocates(nest.winner)))
@@ -343,6 +417,28 @@ class Board:
             "committed_to": nest.site_of(agent_id),
             "winner": nest.winner,
         }
+
+    def _task_state(self, task: Task) -> dict:
+        state = {
+            k: getattr(task, k)
+            for k in ("id", "type", "description", "priority", "depends_on", "opened_at", "status", "claimed_by",
+                      "result", "pending", "claimed_at", "expired_by", "expired")
+        }
+        if task.nest is not None:
+            state["nest"] = {"config": asdict(task.nest.config), **task.nest.state()}
+        return state
+
+    def _restore(self, saved: dict) -> None:
+        for state in saved["tasks"]:
+            nest_state = state.pop("nest", None)
+            task = Task(**state)
+            if nest_state is not None:
+                task.nest = NestSiteDecision(Config(**nest_state.pop("config")), self._clock, self._rng)
+                task.nest.restore(nest_state)
+            self._tasks[task.id] = task
+        self._thresholds = saved["thresholds"]
+        self._history = saved["history"]
+        self._next_id = saved["next_id"]
 
     def _view(self, task: Task) -> dict:
         return {

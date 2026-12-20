@@ -43,7 +43,8 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 | `hiveboard/nest.py` | nest-site selection: sites, dances, decay, scouts, quorum |
 | `hiveboard/tools.py` | `AgentTools` for workers, `AuditorTools` for reviewers, JSON schemas |
 | `hiveboard/providers.py` | tool schemas and tool-call handling per model API (OpenAI incl. compatible APIs, OpenAI Responses, Anthropic, Gemini, Bedrock); no SDK imports |
-| `hiveboard/mcp.py` | MCP server (Streamable HTTP, stdlib only): one board for a swarm, `/mcp/<agent_id>` for workers, token-protected `/audit` for reviewers |
+| `hiveboard/store.py` | SQLite file behind `Board.open(path)`: every change saved as it happens, one process per file |
+| `hiveboard/mcp.py` | MCP server (Streamable HTTP, stdlib only): one board for a swarm, `/mcp/<agent_id>` for workers, token-protected `/audit` for reviewers; `bridge` for stdio-only clients such as Claude Desktop |
 | `tests/` | unit tests, run in CI on Python 3.10–3.13 |
 | `sim/coordination_sim.py` | small swarms, all mechanisms compared |
 | `sim/scale_sim.py` | 100 and 1000 agents acting in parallel; uses the library's own `scouts` and `quorum` |
@@ -71,8 +72,7 @@ Ordered by importance for real use with current frontier models:
 
 1. **Pluggable key and quality.** Let users pass a function that decides when two proposals count as the same option (e.g. "which tests pass" for code) and an assessor for quality (tests, linters, a build; an LLM rating as fallback). Without this, decisions only work for short, exact answers.
 2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness; no model has yet used `AgentTools` on its own. The MCP server makes this easy: several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
-3. **Shared store and claim timeouts.** The board lives in one process; the MCP server lets agents in other processes reach it, but it is lost when that process stops. A persistent backend (SQLite first) is still needed, and tasks held by crashed agents must come back.
-4. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
-5. **Calibrate more models and task types** with `experiments/calibration/`.
+3. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
+4. **Calibrate more models and task types** with `experiments/calibration/`.
 
 Open housekeeping: reference 5 in the README (Li et al., PNAS 2026) has an incomplete volume entry.

@@ -49,7 +49,7 @@ code("!pip install -q math-verify")
 
 md("## Code (embedded, so nothing needs uploading)")
 code("import os\nos.makedirs('hiveboard', exist_ok=True)\nos.makedirs('sim', exist_ok=True)")
-for name in ["__init__.py", "board.py", "nest.py", "providers.py", "tools.py"]:
+for name in ["__init__.py", "board.py", "nest.py", "providers.py", "store.py", "tools.py"]:
     code(f"%%writefile hiveboard/{name}\n" + (HB / "hiveboard" / name).read_text())
 code("%%writefile sim/coordination_sim.py\n" + (HB / "sim" / "coordination_sim.py").read_text())
 code("%%writefile grading.py\n" + (KG / "grading.py").read_text())

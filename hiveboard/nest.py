@@ -154,6 +154,39 @@ class NestSiteDecision:
         if len(self.advocates(key)) >= self.quorum:
             self.winner = key
 
+    def state(self) -> dict:
+        """Everything needed to restore this decision later (JSON-serialisable)."""
+        return {
+            "sites": [
+                {
+                    "key": s.key,
+                    "contents": [list(c) for c in s.contents],
+                    "discoverers": sorted(s.discoverers),
+                    "commits": s.commits,
+                    "assessments": [list(a) for a in s.assessments],
+                }
+                for s in self.sites.values()
+            ],
+            "commitments": {a: list(c) for a, c in self._commitments.items()},
+            "scouts": sorted(self._scouts),
+            "winner": self.winner,
+        }
+
+    def restore(self, state: dict) -> None:
+        self.sites = {
+            s["key"]: Site(
+                s["key"],
+                [tuple(c) for c in s["contents"]],
+                set(s["discoverers"]),
+                s["commits"],
+                [tuple(a) for a in s["assessments"]],
+            )
+            for s in state["sites"]
+        }
+        self._commitments = {a: tuple(c) for a, c in state["commitments"].items()}
+        self._scouts = set(state["scouts"])
+        self.winner = state["winner"]
+
     def summary(self) -> list[dict]:
         out = []
         for s in self.sites.values():
