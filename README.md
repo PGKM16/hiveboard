@@ -1,4 +1,11 @@
-# hiveboard
+# Hiveboard
+**Bee-inspired coordination layer for multi-agent AI systems.**  
+Quorum sensing, fading dances, and response thresholds reduce coordination overhead without central control.
+
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](...)
+[![License](https://img.shields.io/badge/license-MIT-green)](...)
+[![Model Agnostic](https://img.shields.io/badge/model-agnostic-purple)](...)
+[![MCP Compatible](https://img.shields.io/badge/MCP-compatible-orange)](...)
 
 Allow agents to coordinate with reduced overhead by using the best teacher as a blueprint: Nature.
 
