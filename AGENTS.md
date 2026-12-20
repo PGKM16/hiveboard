@@ -1,0 +1,77 @@
+# Working on hiveboard
+
+Guidance for anyone working on this repository, human or AI coding agent. It records the design decisions that are not obvious from the code, the evidence behind them, and what comes next. Read it before changing the library.
+
+## What hiveboard is
+
+A coordination layer for LLM agent swarms, modelled on how honeybees reach collective decisions. Agents never message each other; they only read and write a shared board. Two mechanisms run on it:
+
+* **Decisions** follow honeybee nest-site selection: options are sites, agents explore or follow dances, inspect sites themselves, dance with a strength that fades over time, and a site wins at a quorum of simultaneous supporters (`hiveboard/nest.py`).
+* **Work** is shared out by response thresholds, as in ant and bee colonies (`hiveboard/board.py`).
+
+The promise: agents of similar skill reach **one shared approach** reliably and cheaply, without leaders, herding or endless discussion. Picking the best option is welcome but secondary. See `docs/findings.md` for the evidence.
+
+## Ground rules
+
+1. **Stay close to the bees, and test before adding.** New mechanisms are modelled on how real swarms work. A change goes in only if a simulation or measurement shows it helps; otherwise leave it out, with a short note on why. Complexity added "just in case" is a bug.
+2. **Workers never learn what other agents think.** Worker agents (`AgentTools`) get no history, no support counts, no ratings by others and no hint of how close an option is to the quorum. In our calibration, telling a model what others think moved its judgement; in a real swarm, a bee inspecting a site doesn't know how many others like it either. Giving workers a readable history was tried once and reverted because it weakened the system.
+3. **The history is for humans and reviewers only.** `board.history()` and the read-only `AuditorTools` exist for people and a separate reviewing agent. Worker tool descriptions do not mention logging or the history.
+4. **Swarm settings belong to whoever sets up the swarm.** `quorum`, `scouts` and the other `Config` values are never exposed to worker agents, just as bees don't choose their quorum.
+5. **Honest claims.** The goal is a well-made tool with a clearly stated, evidence-backed promise, not a scientific paper. Don't claim more than the findings show; say what was measured, on which model.
+6. **Model- and framework-agnostic.** The core library has no dependencies and no framework or vendor code. Integrations go on top of `AgentTools` (plain functions plus JSON schemas).
+
+## Decisions so far, and why
+
+| Decision | Evidence |
+|---|---|
+| Quorum instead of consensus | Consensus was slower and far less reliable in every simulated setting |
+| Dance decay kept | Without it, swarms facing many similar options stalled in 38–52 % of runs |
+| Stop signals (cross-inhibition) removed | Implemented and tested; added nothing on top of decay |
+| Identical outcomes are one site | Treating them as rivals threw away the strongest signal, independent agreement |
+| A poor rating means "no dance", never a veto | Matches the bees; vetoes let one harsh or noisy agent block good options |
+| `scouts` and quorum as a share of scouts | With 1000 agents, a fixed quorum of 3 wasted the swarm's size; a growing quorum beat a vote on similar options (77 % vs 53 %), and scouts cut cost to a tenth to a third |
+| `follow_half` default 8 | Best in small swarms with the measured values |
+| Scores read from digit probabilities | Calibration must not depend on a model following an output format |
+
+Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 0.11 (blind-check AUC 0.81) and sycophancy s ≈ 0.2. Models rate generously, so `accept_quality` must be set relative to the model (0.9 worked for this one; 0.6 accepted two thirds of wrong solutions).
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `hiveboard/board.py` | the board: tasks, response thresholds, decisions, history |
+| `hiveboard/nest.py` | nest-site selection: sites, dances, decay, scouts, quorum |
+| `hiveboard/tools.py` | `AgentTools` for workers, `AuditorTools` for reviewers, JSON schemas |
+| `tests/` | unit tests, run in CI on Python 3.10–3.13 |
+| `sim/coordination_sim.py` | small swarms, all mechanisms compared |
+| `sim/scale_sim.py` | 100 and 1000 agents acting in parallel; uses the library's own `scouts` and `quorum` |
+| `experiments/calibration/` | Kaggle notebook measuring judgement and sycophancy of a real model |
+| `docs/findings.md` | results summary; update it when new evidence changes a decision |
+
+The simulations run the library's own decision code, so their results describe what the library does. Keep it that way: don't reimplement mechanisms inside `sim/`.
+
+## Workflow
+
+```bash
+pip install -e ".[test]"
+pytest -q                               # must pass before every merge
+python sim/coordination_sim.py          # quick check that the simulations still run
+python sim/scale_sim.py 100             # large-swarm check (about a minute)
+```
+
+* Work on a branch and merge into `main` through a pull request once CI passes. Don't force-push `main`.
+* After changing the library or `experiments/calibration/*.py`, rebuild the notebook: `python experiments/calibration/build_notebook.py` (needs `nbformat`).
+* If a change affects results, rerun the relevant simulation and update `docs/findings.md` and the README so every published number matches the code.
+
+## Next steps
+
+Ordered by importance for real use with current frontier models:
+
+1. **Pluggable key and quality.** Let users pass a function that decides when two proposals count as the same option (e.g. "which tests pass" for code) and an assessor for quality (tests, linters, a build; an LLM rating as fallback). Without this, decisions only work for short, exact answers.
+2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness; no model has yet used `AgentTools` on its own. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
+3. **Shared store and claim timeouts.** The board lives in one process. Agents in separate processes need a shared backend (SQLite first), and tasks held by crashed agents must come back.
+4. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
+5. **MCP server** on top of `AgentTools`, so MCP-capable agents can use the board without integration code.
+6. **Calibrate more models and task types** with `experiments/calibration/`.
+
+Open housekeeping: reference 5 in the README (Li et al., PNAS 2026) has an incomplete volume entry.
