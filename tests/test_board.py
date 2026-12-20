@@ -271,7 +271,7 @@ def test_board_runs_a_decision_end_to_end():
     assert a["kind"] == "explore"
     assert board.submit_candidate("a", d, "6*7=42", "42", 0.9)["committed_to"] == "42"
     assert board.claim_next("a") is None  # still dancing
-    b = board.claim_next("b")  # engages (0.0), dance 0.9 -> P(follow)=0.47, rolls 0.9 -> explores
+    b = board.claim_next("b")  # engages (0.0), dance 0.9 -> P(follow)=0.9/(0.9+8), rolls 0.9 -> explores
     assert b["kind"] == "explore"
     board.submit_candidate("b", d, "it is 42", "42", 0.8)
     result = board.get_decision(d)

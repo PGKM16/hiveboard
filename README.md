@@ -108,7 +108,7 @@ Every change to the board is recorded: who posted, claimed, completed, proposed,
 | `quorum` | 3 | agents that must back one option at the same time; a value between 0 and 1 is a share of `scouts` |
 | `scouts` | None | how many agents may take part in a decision (None = all) |
 | `accept_quality` | 0.5 | minimum rating (0..1) to dance for an option. Models rate generously, so set this relative to your model: for Qwen2.5-7B, 0.9 separated right from wrong far better than 0.6 |
-| `follow_half` | 4.0 | dance activity at which an agent is equally likely to follow or explore; higher values mean more independent exploration |
+| `follow_half` | 8.0 | dance activity at which an agent is equally likely to follow or explore; higher values mean more independent exploration |
 | `attrition` | 0.01 | how fast dances fade, per time unit of the board's clock |
 | `growth_rate`, `learn_rate`, `forget_rate`, ... | | task urgency and specialisation, see `hiveboard/board.py` |
 
