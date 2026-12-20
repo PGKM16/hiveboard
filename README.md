@@ -13,6 +13,14 @@ hiveboard is a coordination layer for multi-agent systems, based on how honeybee
 
 Details for the setup can be found [below](#setup).
 
+## Why Hiveboard?
+- **No message overhead**: agents never message each other; they read and write a shared board.
+- **Framework-agnostic**: works with OpenAI, Anthropic, Gemini, Bedrock, MCP, LangGraph, and plain Python functions.
+- **Decentralized by design**: quorum sensing replaces a central orchestrator.
+- **Cost-aware**: fading dances and scout limiting reduce token spend in large swarms.
+
+Unlike conversation-driven frameworks (AutoGen, CrewAI) or graph-based orchestration (LangGraph), Hiveboard focuses specifically on **coordination**—how agents converge on decisions and distribute work—without requiring a central controller.
+
 ## Motivation
 
 As agents and multi-agent systems become more common for a wide range of tasks, two problems are increasingly apparent: **coordination** and **alignment**. Agents often work on complex tasks where many different approaches present themselves, and they have to coordinate their efforts with peers of similar skill level (often direct copies of themselves). This can lead to lengthy discussions that degenerate into sycophancy, eat up context and therefore hinder performance.
@@ -228,6 +236,32 @@ As in a real swarm, only the scouts work on the decision. Every other agent gets
 ### Reviewing what happened
 
 Every change to the board is recorded: who posted, claimed, completed, proposed, assessed or decided what, and when. Humans read it with `board.history()`; a separate reviewing agent can use `AuditorTools(board)`, which is read-only and has the same `schemas(provider)` and `handle(response, provider)`. Worker agents have no access to it, because knowing what others proposed and rated would bias their own judgement.
+
+## Works With
+- **Model APIs**: OpenAI Chat Completions, OpenAI Responses API, Anthropic Claude, Google Gemini, Amazon Bedrock, and every OpenAI-compatible endpoint.
+- **Agent frameworks**: LangGraph, OpenAI Agents SDK, Google ADK, LangChain (via plain Python functions).
+- **MCP clients**: Claude Code, Cursor, VS Code, Codex, Gemini CLI, OpenAI Agents SDK.
+- **Languages**: Pure Python 3.10+, zero dependencies.
+
+## Use Cases
+- Coordinating multiple coding agents on a shared codebase without message storms.
+- Running large agent swarms (100–1000 agents) that need to converge on a decision.
+- Reducing token spend in multi-agent research or analysis pipelines.
+- Adding decentralized decision-making to LangGraph or OpenAI Agents SDK workflows.
+- Auditing what a swarm did without exposing workers to each other’s reasoning.
+
+## FAQ
+**Is Hiveboard a replacement for LangGraph or CrewAI?**  
+No. Hiveboard is a coordination layer, not a full agent framework. It can be used inside LangGraph, the OpenAI Agents SDK, or alongside CrewAI/AutoGen.
+
+**Does Hiveboard require a central orchestrator?**  
+No. Decisions emerge through quorum sensing on a shared board. There is no central controller.
+
+**Which models has it been tested with?**  
+It has been calibrated on Qwen2.5-7B-Instruct. The tool formats are checked against OpenAI, Anthropic, Gemini, and Bedrock SDK types, but live runs with every model are not yet exhaustive.
+
+**Can agents change swarm settings?**  
+No. Quorum, scout count, and quality thresholds are set by the human operator.
 
 ### Settings
 
