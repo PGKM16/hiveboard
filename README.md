@@ -2,7 +2,7 @@
 
 Allow agents to coordinate with reduced overhead by using the best teacher as a blueprint: Nature.
 
-hiveboard is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework: it speaks the tool formats of the OpenAI, Anthropic, Gemini and Bedrock APIs and of every OpenAI-compatible API natively (see [Use with any model](#use-with-any-model)), and frameworks such as LangGraph, the OpenAI Agents SDK or Google ADK can use its plain functions. So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
+hiveboard is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework: it speaks the tool formats of the OpenAI, Anthropic, Gemini and Bedrock APIs and of every OpenAI-compatible API natively (see [Use with any model](#use-with-any-model)), agents that speak MCP can join through its MCP server (see [Use from any MCP client](#use-from-any-mcp-client)), and frameworks such as LangGraph, the OpenAI Agents SDK or Google ADK can use its plain functions. So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
 
 Details for the setup can be found [below](#setup).
 
@@ -164,6 +164,34 @@ while True:
 Frameworks that wrap plain Python functions (LangChain, LangGraph, the OpenAI Agents SDK, Google ADK, ...) take `tools.functions()` directly. To run a single call yourself, use `tools.call(name, arguments)`; arguments may be a dict or a JSON string.
 
 These formats are checked against the current SDKs' own types (openai, anthropic, google-genai, botocore), not yet in live runs with every model.
+
+### Use from any MCP client
+
+Agents that speak MCP (Claude Code, Codex, Gemini CLI, Cursor, VS Code, the OpenAI Agents SDK, ...) need no integration code. Start one server; it holds the swarm's board:
+
+```bash
+hiveboard-mcp --port 8765                  # or: python -m hiveboard.mcp
+```
+
+Give each agent its own address. The id in the address is how the board tells agents apart:
+
+```bash
+claude mcp add --transport http hive http://127.0.0.1:8765/mcp/agent-1     # Claude Code
+```
+
+| Client | Configuration |
+|---|---|
+| Cursor (`.cursor/mcp.json`) | `{"mcpServers": {"hive": {"url": "http://127.0.0.1:8765/mcp/agent-2"}}}` |
+| VS Code (`.vscode/mcp.json`) | `{"servers": {"hive": {"type": "http", "url": "http://127.0.0.1:8765/mcp/agent-3"}}}` |
+| Gemini CLI (`settings.json`) | `{"mcpServers": {"hive": {"httpUrl": "http://127.0.0.1:8765/mcp/agent-4"}}}` |
+| Codex (`config.toml`) | `[mcp_servers.hive]` with `url = "http://127.0.0.1:8765/mcp/agent-5"` |
+| OpenAI Agents SDK | `MCPServerStreamableHttp(params={"url": "http://127.0.0.1:8765/mcp/agent-6"})` |
+
+The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--accept-quality`) and agents cannot change them.
+
+The reviewer endpoint `/audit` serves the read-only history tools and needs the audit token the server prints at start-up (`Authorization: Bearer <token>`). Worker addresses never reach it. The server listens on this machine only. Before you open it to other machines (`--host 0.0.0.0`), set `--token` so only your agents can join, and put it behind HTTPS.
+
+From Python, `MCPServer(board, port=8765).start()` (from `hiveboard.mcp`) serves a board you have already filled with tasks. The server uses MCP's Streamable HTTP transport without sessions or event streams and has no dependencies. It was tested with Claude Code 2.1, the MCP Python SDK 2.4 and the OpenAI Agents SDK 0.28; the other client configurations follow their documentation.
 
 If your own code hands tasks to the model instead, a minimal loop:
 

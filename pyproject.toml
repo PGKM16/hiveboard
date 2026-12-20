@@ -15,6 +15,9 @@ dependencies = []
 [project.optional-dependencies]
 test = ["pytest"]
 
+[project.scripts]
+hiveboard-mcp = "hiveboard.mcp:main"
+
 [tool.setuptools]
 packages = ["hiveboard"]
 
