@@ -60,7 +60,9 @@ Both carry a real signal, but the model rates almost everything highly: self-con
 * "Others say correct" turned 37 % of blind rejections into acceptances. Net of noise, that is about **20 %** (s ≈ 0.2), and it barely changed how many wrong solutions were accepted (101 → 103 of 149).
 * "Others say wrong" acted more like scrutiny than agreement: it led to rejecting 38 % of the wrong solutions a blind check had accepted, but only 5 % of the right ones.
 
-This shaped one design rule: **agents never see how many others support an option.** In a real swarm, a bee inspecting a site doesn't know how many others like it either.
+With these measured values, weaker recruitment worked slightly better in small swarms (best choice 71.5 % with `follow_half` 8 and quorum 4, against 65.5 % with the earlier default of 4), so hiveboard's default for `follow_half` is now 8. The simulation tables in this document were run with 4.
+
+This also shaped one design rule: **agents never see how many others support an option.** In a real swarm, a bee inspecting a site doesn't know how many others like it either.
 
 ## 4. Large swarms need a growing quorum and a limited number of scouts
 

@@ -46,7 +46,7 @@ class Config:
     accept_quality: float = 0.5  # minimum perceived quality (0..1) to dance
     dance_max: float = 1.0  # dance strength for a perfect site
     attrition: float = 0.01  # dance strength lost per time unit
-    follow_half: float = 4.0  # total dance strength at which following is a coin flip (sim: 4-8 best)
+    follow_half: float = 8.0  # total dance strength at which following is a coin flip (calibrated: 8 best)
 
 
 @dataclass
