@@ -39,7 +39,8 @@ QUORUM = 3
 ACCEPT_QUALITY = 0.9                    # Qwen2.5-7B rates generously (see docs/findings.md)
 TEMPERATURE = 0.7
 LONG_TOKENS, SHORT_TOKENS = 1536, 256   # solving or checking / any other turn
-BATCH_SIZE, SHORT_BATCH_SIZE = 8, 32    # lower BATCH_SIZE if the GPUs run out of memory
+BATCH_SIZE, SHORT_BATCH_SIZE = 8, 32    # most conversations per batch (solving / other turns)
+MAX_BATCH_TOKENS = 12000                # most padded prompt tokens per batch; lower it if the GPUs run out of memory
 # Optional: use an OpenAI-compatible endpoint (vLLM, OpenRouter, an API) instead of the local model.
 # Put its key in Kaggle's secrets as OPENAI_API_KEY. None = local model.
 BASE_URL = None                         # e.g. "https://openrouter.ai/api/v1"
@@ -94,7 +95,7 @@ else:
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.float16, device_map="auto").eval()
-    chat = TransformersChat(model, tok, LONG_TOKENS, SHORT_TOKENS, TEMPERATURE, BATCH_SIZE, SHORT_BATCH_SIZE)
+    chat = TransformersChat(model, tok, LONG_TOKENS, SHORT_TOKENS, TEMPERATURE, BATCH_SIZE, SHORT_BATCH_SIZE, MAX_BATCH_TOKENS)
 """)
 
 md("""
