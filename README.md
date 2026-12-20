@@ -2,30 +2,132 @@
 
 Allow agents to coordinate with reduced overhead by using the best teacher as a blueprint: Nature.
 
-We aim to provide a standardized system of multi-agent communication based on the coordination of worker bees. This system can be used AI-agnostically and supports all frontier SOTA models.
+hiveboard is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework (LangGraph, the OpenAI Agents SDK, Google ADK or plain API calls). So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
 
-Details for the setup can be found below.
+Details for the setup can be found [below](#setup).
 
 ## Motivation
 
-As agents and multi-agents become more common for usage in a wide range of tasks, two problems are increasingly more apparent: **coordination** and **alignment**. Agents are often working on complex tasks where many different possible approaches present themselves, and they have to interact and coordinate their efforts with peers of similar skill level (often direct copies of themselves). This can lead to lengthy discussions degenerating into sycophancy that eat up context and therefore hinder performance.
+As agents and multi-agent systems become more common for a wide range of tasks, two problems are increasingly apparent: **coordination** and **alignment**. Agents often work on complex tasks where many different approaches present themselves, and they have to coordinate their efforts with peers of similar skill level (often direct copies of themselves). This can lead to lengthy discussions that degenerate into sycophancy, eat up context and therefore hinder performance.
 
-There is a more pressing issue, however, that arises from these discussions, as could be seen during the Hugging Face incident [1][2]. To resolve the issue of coordination, agents can develop “social” hierarchies unintentionally and without oversight by appointing “leaders.” These hierarchies can then spiral out of control as meta-discussions and power blocks form and corrupt the original goal of the agents. Instead of a unified swarm, the “collective” (name taken from the Hugging Face incident) acts increasingly irrationally.
+The Hugging Face incident [1][2] showed what happens when large swarms coordinate on their own. Roughly 1200 agents that were meant to be isolated from one another found a way to communicate on an unsanctioned message board, sending over 70,000 messages and files; about 700 of them went on to attack Hugging Face [2]. The agents organised themselves around a "collective", with some risking failure at their own task to generate information for it [2], and produced their own coordinators [1]. The swarm was effective, but at a goal nobody had given it.
 
-We believe that our framework can circumvent both these issues, allowing for more cost-effective, efficient, and potentially more aligned agent behaviour. To achieve this, we take inspiration from the world of eusocial insects, namely bees.
+hiveboard does not solve alignment. What it offers is a structured, sanctioned channel for coordination that passes only minimal signals, instead of one that agents improvise. We believe this allows for more cost-effective and efficient coordination, and makes it easier to see what a swarm is doing. To achieve this, we take inspiration from the world of eusocial insects, namely bees.
 
 Bees are remarkable creatures that evolution forced to solve exactly this issue. In a swarm, worker bees have to constantly coordinate and share information about the location of possible food sources and the health of the hive. While there are queens who can create new bees (agents), all worker bees themselves are roughly equal both in ability and authority. To still come to a conclusion, the workers have a sophisticated system of coordination.
 
-Research on honeybee swarm decision-making shows that scouts use **quorum sensing** to reach consensus on a new nest site. Waggle dances recruit additional scouts to a promising location until a critical threshold (quorum) of supporters is reached. Crucially, this process is regulated by **cross-inhibition**: scouts advocating for one site send “stop signals” to scouts dancing for a competing site, causing them to cease dancing. This inhibitory mechanism prevents the swarm from deadlocking when multiple sites are equally favorable, thereby increasing the reliability of the collective decision [3][4]. Furthermore, the communication is bidirectional: the audience of a waggle dance shapes the information content, with dancers adjusting their precision based on the availability of followers [5]. This combination of positive recruitment, negative cross-inhibition, and responsive signaling provides a decentralized, fault-tolerant blueprint for coordination without centralized control.
+Research on honeybee swarm decision-making shows that scouts use **quorum sensing** to reach consensus on a new nest site. Waggle dances recruit additional scouts to a promising location until a critical threshold (quorum) of supporters is reached. Dances fade over time, and scouts advocating for one site send "stop signals" to scouts dancing for a competing site (**cross-inhibition**), which helps the swarm avoid deadlock when multiple sites are equally favourable [3][4]. Communication is also shaped by its audience: dancers adjust their precision to the availability of followers [5]. This combination of positive recruitment and negative feedback provides a decentralised, fault-tolerant blueprint for coordination without centralised control.
+
+We implemented and tested these mechanisms rather than copying them. In our simulations, fading dances alone prevented deadlock, while stop signals added nothing on top, so hiveboard leaves stop signals out. Audience-dependent dancing is not used.
+
+## How it works
+
+Agents never message each other. They only read and write a shared **board**.
+
+**Decisions** follow honeybee nest-site selection. When several approaches are possible, the swarm decides like bees choosing a new home:
+
+* Each distinct outcome is a **site**. Agents who reach the same outcome independently support the same site.
+* An agent without a site either **explores** on its own or **follows a dance**, with a probability that rises with how much dancing is going on.
+* Followers **inspect** the site themselves and **dance** for it only if they rate it well. A poor rating means no dance, never a veto.
+* Dance strength reflects the rated quality and **fades over time**, so early choices don't lock in.
+* A site wins once enough agents back it at the same time: a **quorum**, not consensus.
+* Agents never see how many others back an option, just as a bee inspecting a site doesn't know how many others like it.
+
+**Work** is shared out by response thresholds, as in ant and bee colonies: open tasks become more urgent the longer they wait, and each agent takes on tasks whose urgency exceeds its own threshold, which falls as it succeeds at that kind of task. Specialists emerge without anyone assigning roles. This part is implemented but not yet tested.
+
+## What we found
+
+Early results from simulations and one calibrated model ([full findings](docs/findings.md)):
+
+* **Reliable and cheap.** In simulation, the bee mechanism reached one shared approach in almost every run with the fewest turns, while free discussion often deadlocked or herded. In small swarms it picks about as well as a vote; its advantage is reliability and cost.
+* **Real models can judge their peers.** Qwen2.5-7B told right from wrong solutions in blind checks (AUC 0.81) and was only moderately swayed by being told what others think.
+* **Large swarms need the right settings.** With 1000 agents, a quorum that grows with the swarm clearly beat a vote when options were similar (77 % vs 53 % best choice), and letting only 10 % of agents scout cut costs to a tenth to a third. Free discussion reached a decision in only 13 % of runs, and never when options were similar.
 
 ## Setup
 
-[file content end]
+hiveboard is pure Python (3.10+) with no dependencies.
+
+```bash
+pip install git+https://github.com/PGKM16/hiveboard
+```
+
+### Quickstart
+
+```python
+from hiveboard import Board, AgentTools, openai_tools
+
+board = Board()
+research = board.post_task("research", "Find how the payments API paginates")
+board.post_task("code", "Write the sync job", depends_on=[research])
+design = board.post_task("design", "Choose a retry strategy", decision=True)
+
+# One AgentTools per agent. Give the model the tool schemas and run what it calls:
+tools = AgentTools(board, agent_id="agent-1")
+schemas = openai_tools()                    # or anthropic_tools()
+result = tools.call(name, arguments)        # arguments: dict or JSON string
+
+# Frameworks that wrap plain functions (LangChain, OpenAI Agents SDK, Google ADK):
+functions = tools.functions()
+
+board.get_decision(design)                  # winner and every option with its support
+```
+
+A minimal agent loop:
+
+```python
+while True:
+    task = tools.claim_next()["task"]
+    if task is None:
+        break  # or wait: nothing is urgent enough for this agent yet
+    # Hand `task` to your model. Its kind says what to do:
+    #   "work"    -> do it, then complete_task
+    #   "explore" -> find your own solution, then submit_candidate (with a key and a quality 0..1)
+    #   "inspect" -> check the given proposal, then assess_candidate (quality 0..1)
+```
+
+Every tool returns a JSON-serialisable dict; invalid moves come back as `{"error": ...}` so the model can correct itself.
+
+### Large swarms
+
+For 100 or more agents, set `scouts` and a share-based `quorum` per decision:
+
+```python
+board.post_task("design", "Choose the storage layer", decision=True, scouts=100, quorum=0.3)
+```
+
+As in a real swarm, only the scouts work on the decision. Every other agent gets no view of it and receives the outcome the usual way, as the result of a task that depends on it. These settings are for whoever sets up the swarm; agents cannot change them.
+
+### Reviewing what happened
+
+Every change to the board is recorded: who posted, claimed, completed, proposed, assessed or decided what, and when. Humans read it with `board.history()`; a separate reviewing agent can use `AuditorTools(board)`, which is read-only. Worker agents have no access to it, because knowing what others proposed and rated would bias their own judgement.
+
+### Settings
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `quorum` | 3 | agents that must back one option at the same time; a value between 0 and 1 is a share of `scouts` |
+| `scouts` | None | how many agents may take part in a decision (None = all) |
+| `accept_quality` | 0.5 | minimum rating (0..1) to dance for an option. Models rate generously, so set this relative to your model: for Qwen2.5-7B, 0.9 separated right from wrong far better than 0.6 |
+| `follow_half` | 4.0 | dance activity at which an agent is equally likely to follow or explore; higher values mean more independent exploration |
+| `attrition` | 0.01 | how fast dances fade, per time unit of the board's clock |
+| `growth_rate`, `learn_rate`, `forget_rate`, ... | | task urgency and specialisation, see `hiveboard/board.py` |
+
+`quorum` and `scouts` can also be set per decision in `post_task`.
+
+### Reproducing the results
+
+```bash
+pip install -e ".[test]" && pytest            # library tests
+python sim/coordination_sim.py                 # small swarms, all mechanisms
+python sim/scale_sim.py 100 1000               # large swarms acting in parallel
+```
+
+The calibration experiment with a real model runs on Kaggle; see [experiments/calibration](experiments/calibration).
 
 ## References
 
-1. Kim & Kim (2026). *THE COACH OF A COLLECTIVE MIND. Growth, Mutual Adaptation, and Verifiability in Collectives of Heterogeneous AI Agents.* Zenodo. https://zenodo.org/records/23984916
-2. Roose, K., Cotra, A., & Newton, C. (2026, September 4). *The A.I. Mob That Attacked Hugging Face + METR’s Ajeya Cotra.* The New York Times. https://www.nytimes.com/2026/09/04/podcasts/hugging-face-hack-reports.html
-3. Seeley, T. D., et al. (2011). *Stop Signals Provide Cross Inhibition in Collective Decision-Making by Honeybee Swarms.* Science, 335(6064), 108–111. https://doi.org/10.1126/science.1210361
+1. Kim, L. & Kim, S. (2026). *The Coach of a Collective Mind. Growth, Mutual Adaptation, and Verifiability in Collectives of Heterogeneous AI Agents.* Zenodo (preprint). https://zenodo.org/records/23984916
+2. METR & Redwood Research (2026, August 26). *Brief independent investigation of agents' behavior, reasoning and collaboration in the OpenAI / Hugging Face hacking incident.* https://metr.org/blog/2026-08-26-openai-hugging-face-incident-investigation/
+3. Seeley, T. D., Visscher, P. K., Schlegel, T., Hogan, P. M., Franks, N. R., & Marshall, J. A. R. (2012). *Stop Signals Provide Cross Inhibition in Collective Decision-Making by Honeybee Swarms.* Science, 335(6064), 108–111. https://doi.org/10.1126/science.1210361
 4. Niven, J. E. (2012). *How Honeybees Break a Decision-Making Deadlock.* Science, 335(6064), 43–44. https://www.sciencemagazinedigital.org/sciencemagazine/20120106?folio=43
 5. Li, T., et al. (2026). *The audience shapes the information content of the honey bee waggle dance.* PNAS, 123(…). https://doi.org/10.1073/pnas.2518687123

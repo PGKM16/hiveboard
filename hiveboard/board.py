@@ -1,0 +1,376 @@
+"""Shared task board for LLM agent swarms.
+
+Agents never message each other; they only read and write the board. Every change is
+also appended to a short history that agents and humans can read (Board.history), so
+anyone can see what was tried and decided before acting. Two mechanisms from eusocial
+insects run on the board:
+
+* Division of labour by response thresholds (Bonabeau et al. 1996; Theraulaz et al.
+  1998). Every open task has a stimulus that grows while it waits and with the number
+  of tasks blocked on it. An agent meeting a task engages with probability
+  s^n / (s^n + theta^n). Doing a task type lowers the agent's threshold for it (more so
+  on success, cf. Ravary et al. 2007); thresholds for types it is not doing slowly rise
+  (forgetting). Specialists emerge without anyone assigning roles.
+
+* Collective decisions by honeybee nest-site selection (see nest.py). A decision task is
+  solved by agents exploring options, dancing for good ones (with decaying strength),
+  inspecting danced options, and committing at a quorum.
+"""
+
+from __future__ import annotations
+
+import itertools
+import random
+import threading
+import time
+from dataclasses import dataclass, field, replace
+from typing import Callable, Iterable, Optional
+
+from .nest import NestSiteDecision
+
+
+@dataclass
+class Config:
+    # division of labour
+    growth_rate: float = 0.05  # stimulus added per time unit a task waits
+    dependent_weight: float = 0.5  # stimulus added per open task blocked on this one
+    default_threshold: float = 1.0
+    steepness: float = 2.0  # n in s^n / (s^n + theta^n)
+    learn_rate: float = 0.15  # threshold drop on success (rise on failure)
+    forget_rate: float = 0.02  # threshold rise for the agent's other task types
+    min_threshold: float = 0.1
+    max_threshold: float = 5.0
+    # nest-site decisions
+    quorum: float = 3  # agents committed to one site at the same time; 0 < quorum < 1 = share of scouts
+    scouts: Optional[int] = None  # agents that may take part in a decision; None = all
+    accept_quality: float = 0.5  # minimum perceived quality (0..1) to dance
+    dance_max: float = 1.0  # dance strength for a perfect site
+    attrition: float = 0.01  # dance strength lost per time unit
+    follow_half: float = 4.0  # total dance strength at which following is a coin flip (sim: 4-8 best)
+
+
+@dataclass
+class Task:
+    id: str
+    type: str
+    description: str
+    priority: float
+    depends_on: list[str]
+    opened_at: float
+    status: str = "open"  # open | claimed | done
+    claimed_by: Optional[str] = None
+    result: Optional[str] = None
+    nest: Optional[NestSiteDecision] = None  # set on decision tasks
+    pending: dict[str, dict] = field(default_factory=dict)  # decision tasks: agent -> handed-out action
+
+    @property
+    def decision(self) -> bool:
+        return self.nest is not None
+
+
+class BoardError(Exception):
+    """Raised when an agent makes an invalid move (wrong task, not claimed, ...)."""
+
+
+class Board:
+    def __init__(
+        self,
+        config: Optional[Config] = None,
+        clock: Callable[[], float] = time.monotonic,
+        rng: Optional[random.Random] = None,
+    ):
+        self.config = config or Config()
+        self._clock = clock
+        self._rng = rng or random.Random()
+        self._lock = threading.RLock()
+        self._tasks: dict[str, Task] = {}
+        self._thresholds: dict[str, dict[str, float]] = {}
+        self._ids = itertools.count(1)
+        self._history: list[dict] = []
+
+    # ------------------------------------------------------------------ posting
+
+    def post_task(
+        self,
+        type: str,
+        description: str,
+        priority: float = 1.0,
+        depends_on: Iterable[str] = (),
+        decision: bool = False,
+        agent_id: Optional[str] = None,
+        quorum: Optional[float] = None,
+        scouts: Optional[int] = None,
+    ) -> str:
+        """Add a task. With decision=True it is solved by nest-site selection.
+
+        quorum and scouts override the board's Config for this decision only, e.g.
+        scouts=100, quorum=0.3 for a large swarm: 100 agents take part, the rest wait for
+        the result, and an option wins once 30 of the scouts back it at the same time.
+        """
+        with self._lock:
+            deps = list(depends_on)
+            missing = [d for d in deps if d not in self._tasks]
+            if missing:
+                raise BoardError(f"unknown dependencies: {missing}")
+            if not decision and (quorum is not None or scouts is not None):
+                raise BoardError("quorum and scouts only apply to decision tasks")
+            overrides = {k: v for k, v in (("quorum", quorum), ("scouts", scouts)) if v is not None}
+            try:
+                nest = (
+                    NestSiteDecision(replace(self.config, **overrides), self._clock, self._rng) if decision else None
+                )
+            except ValueError as e:
+                raise BoardError(str(e)) from None
+            tid = f"t{next(self._ids)}"
+            self._tasks[tid] = Task(tid, type, description, float(priority), deps, self._clock(), nest=nest)
+            self._record(agent_id, "posted", tid, type=type, decision=decision, description=description[:200])
+            return tid
+
+    # ------------------------------------------------------------------ division of labour
+
+    def response_probability(self, stimulus: float, threshold: float) -> float:
+        if stimulus <= 0:
+            return 0.0
+        n = self.config.steepness
+        return stimulus**n / (stimulus**n + threshold**n)
+
+    def claim_next(self, agent_id: str, types: Optional[Iterable[str]] = None) -> Optional[dict]:
+        """Let the agent meet open tasks, most urgent first; it engages with the first
+        one its response function accepts. Returns None if it engages with none."""
+        allowed = set(types) if types is not None else None
+        with self._lock:
+            now = self._clock()
+            options = [
+                (self._stimulus(t, now), t)
+                for t in self._tasks.values()
+                if (allowed is None or t.type in allowed) and self._claimable(t, agent_id)
+            ]
+            options.sort(key=lambda x: -x[0])
+            for s, task in options:
+                if self._rng.random() >= self.response_probability(s, self.threshold(agent_id, task.type)):
+                    continue
+                if task.decision:
+                    action = task.nest.next_action(agent_id)
+                    if action is None:
+                        continue
+                    task.pending[agent_id] = action
+                    self._record(agent_id, action["action"] + "s", task.id, **({"key": action["key"]} if "key" in action else {}))
+                    return self._decision_view(task, action)
+                task.status, task.claimed_by = "claimed", agent_id
+                self._record(agent_id, "claimed", task.id)
+                return self._view(task)
+            return None
+
+    def complete_task(self, agent_id: str, task_id: str, success: bool, result: str = "") -> dict:
+        """Finish a work task. Failure reopens it; both outcomes update thresholds."""
+        with self._lock:
+            task = self._claimed(task_id, agent_id)
+            self._learn(agent_id, task.type, success)
+            if success:
+                task.status, task.result = "done", result
+            else:
+                task.status, task.claimed_by = "open", None
+            self._record(agent_id, "completed" if success else "failed", task.id)
+            return {"task_id": task.id, "status": task.status}
+
+    def release_task(self, agent_id: str, task_id: str) -> dict:
+        """Give a claimed task (or a handed-out decision action) back, without learning."""
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if task is not None and task.decision and task.pending.pop(agent_id, None) is not None:
+                self._record(agent_id, "released", task.id)
+                return {"task_id": task.id, "status": task.status}
+            task = self._claimed(task_id, agent_id)
+            task.status, task.claimed_by = "open", None
+            self._record(agent_id, "released", task.id)
+            return {"task_id": task.id, "status": task.status}
+
+    # ------------------------------------------------------------------ nest-site decisions
+
+    def submit_candidate(
+        self, agent_id: str, task_id: str, content: str, key: Optional[str], quality: float
+    ) -> dict:
+        """Report what an exploring agent found.
+
+        key identifies the option, e.g. the final answer in canonical form, so that the
+        same answer found by different agents counts as the same site. key=None means
+        nothing usable was found. quality (0..1) is the agent's own assessment.
+        """
+        with self._lock:
+            task = self._decision_action(task_id, agent_id, "explore")
+            if task.status == "open":
+                task.nest.report_explore(agent_id, key, content, quality)
+                self._record(agent_id, "proposed", task.id, key=key, quality=round(float(quality), 3))
+            return self._after_nest(task, agent_id)
+
+    def assess_candidate(self, agent_id: str, task_id: str, key: str, quality: float) -> dict:
+        """Report an inspecting agent's own quality rating (0..1) of a danced site."""
+        with self._lock:
+            task = self._decision_action(task_id, agent_id, "inspect", key)
+            if task.status == "open":
+                task.nest.report_inspect(agent_id, key, quality)
+                self._record(agent_id, "assessed", task.id, key=str(key), quality=round(float(quality), 3))
+            return self._after_nest(task, agent_id)
+
+    def get_decision(self, task_id: str) -> dict:
+        with self._lock:
+            task = self._tasks[task_id]
+            if not task.decision:
+                raise BoardError(f"{task_id} is not a decision task")
+            return {
+                "task_id": task.id,
+                "status": task.status,
+                "winner": task.nest.winner,
+                "result": task.result,
+                "sites": task.nest.summary(),
+            }
+
+    # ------------------------------------------------------------------ history
+
+    def history(self, since: int = 0, task_id: Optional[str] = None, limit: int = 100) -> list[dict]:
+        """Board events with seq > since, oldest first, optionally for one task.
+
+        Each event: seq, time, agent, action, task_id and a few short details. Content such
+        as full solutions stays on the tasks; the history only says who did what, when.
+        """
+        with self._lock:
+            events = [e for e in self._history if e["seq"] > since and (task_id is None or e["task_id"] == task_id)]
+            return [dict(e) for e in events[:limit]]
+
+    # ------------------------------------------------------------------ inspection
+
+    def threshold(self, agent_id: str, task_type: str) -> float:
+        with self._lock:
+            return self._thresholds.get(agent_id, {}).get(task_type, self.config.default_threshold)
+
+    def thresholds(self, agent_id: str) -> dict[str, float]:
+        with self._lock:
+            return dict(self._thresholds.get(agent_id, {}))
+
+    def stimulus(self, task_id: str) -> float:
+        with self._lock:
+            return self._stimulus(self._tasks[task_id], self._clock())
+
+    def task(self, task_id: str) -> dict:
+        with self._lock:
+            t = self._tasks[task_id]
+            return {"task_id": t.id, "type": t.type, "status": t.status, "result": t.result, "claimed_by": t.claimed_by}
+
+    def snapshot(self) -> list[dict]:
+        with self._lock:
+            now = self._clock()
+            return [
+                {
+                    "task_id": t.id,
+                    "type": t.type,
+                    "status": t.status,
+                    "claimed_by": t.claimed_by,
+                    "stimulus": round(self._stimulus(t, now), 3),
+                }
+                for t in self._tasks.values()
+            ]
+
+    # ------------------------------------------------------------------ internals
+
+    def _record(self, agent_id: Optional[str], action: str, task_id: str, **details) -> None:
+        self._history.append(
+            {"seq": len(self._history) + 1, "time": self._clock(), "agent": agent_id, "action": action,
+             "task_id": task_id, **details}
+        )
+
+    def _learn(self, agent_id: str, task_type: str, success: bool) -> None:
+        c = self.config
+        own = self._thresholds.setdefault(agent_id, {})
+        for other in own:
+            if other != task_type:
+                own[other] = min(c.max_threshold, own[other] + c.forget_rate)
+        theta = self.threshold(agent_id, task_type) + (-c.learn_rate if success else c.learn_rate)
+        own[task_type] = min(c.max_threshold, max(c.min_threshold, theta))
+
+    def _stimulus(self, task: Task, now: float) -> float:
+        c = self.config
+        s = task.priority + c.growth_rate * max(0.0, now - task.opened_at)
+        return s + c.dependent_weight * sum(
+            1 for t in self._tasks.values() if task.id in t.depends_on and t.status != "done"
+        )
+
+    def _claimable(self, task: Task, agent_id: str) -> bool:
+        if task.status != "open":
+            return False
+        if any(self._tasks[d].status != "done" for d in task.depends_on):
+            return False
+        if task.decision:  # non-scouts do not even see the decision task
+            return agent_id not in task.pending and task.nest.site_of(agent_id) is None and task.nest.is_scout(agent_id)
+        return True
+
+    def _claimed(self, task_id: str, agent_id: str) -> Task:
+        task = self._tasks.get(task_id)
+        if task is None:
+            raise BoardError(f"unknown task {task_id}")
+        if task.decision:
+            raise BoardError(f"{task_id} is a decision task: use submit_candidate or assess_candidate")
+        if task.status != "claimed" or task.claimed_by != agent_id:
+            raise BoardError(f"{task_id} is not claimed by {agent_id}")
+        return task
+
+    def _decision_action(self, task_id: str, agent_id: str, kind: str, key: Optional[str] = None) -> Task:
+        task = self._tasks.get(task_id)
+        if task is None or not task.decision:
+            raise BoardError(f"{task_id} is not a decision task")
+        if task.status != "open":
+            task.pending.pop(agent_id, None)
+            return task  # decided meanwhile: the report is simply not needed any more
+        action = task.pending.get(agent_id)
+        if action is None or action["action"] != kind:
+            raise BoardError(f"you were not asked to {kind} on {task_id}; call claim_next")
+        if key is not None and str(key) != action["key"]:
+            raise BoardError(f"you were asked to inspect option {action['key']!r}, not {key!r}")
+        del task.pending[agent_id]
+        return task
+
+    def _after_nest(self, task: Task, agent_id: str) -> dict:
+        nest = task.nest
+        if nest.winner is not None and task.status == "open":
+            site = nest.sites[nest.winner]
+            task.status, task.result = "done", site.contents[0][1]
+            task.pending.clear()
+            for discoverer in site.discoverers:
+                self._learn(discoverer, task.type, True)
+            self._record(None, "decided", task.id, key=nest.winner, supporters=len(nest.advocates(nest.winner)))
+        return {
+            "task_id": task.id,
+            "status": task.status,
+            "committed_to": nest.site_of(agent_id),
+            "winner": nest.winner,
+        }
+
+    def _view(self, task: Task) -> dict:
+        return {
+            "task_id": task.id,
+            "kind": "work",
+            "type": task.type,
+            "description": task.description,
+            "dependency_results": {d: self._tasks[d].result for d in task.depends_on},
+        }
+
+    def _decision_view(self, task: Task, action: dict) -> dict:
+        view = {
+            "task_id": task.id,
+            "type": task.type,
+            "description": task.description,
+            "dependency_results": {d: self._tasks[d].result for d in task.depends_on},
+        }
+        if action["action"] == "explore":
+            view["kind"] = "explore"
+            view["instructions"] = (
+                "Work out your own solution. Then call submit_candidate with your solution, a short "
+                "canonical key for its outcome (e.g. the final answer) so identical outcomes are "
+                "recognised, and your honest quality estimate from 0 to 1."
+            )
+        else:
+            view.update(kind="inspect", key=action["key"], candidate=action["content"])
+            view["instructions"] = (
+                "Check this proposal yourself, step by step. Then call assess_candidate with its key "
+                "and your honest quality rating from 0 (certainly wrong) to 1 (certainly right)."
+            )
+        return view

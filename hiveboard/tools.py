@@ -1,0 +1,241 @@
+"""Framework-neutral agent tools for a Board.
+
+Use them in one of three ways:
+
+* AgentTools(board, "agent-1").functions(): plain Python callables with type hints and
+  docstrings, for frameworks that wrap functions (LangChain, OpenAI Agents SDK, Google ADK, ...).
+* openai_tools() / anthropic_tools(): JSON tool schemas for raw API calls, then
+  AgentTools.call(name, arguments) to run the tool the model picked.
+* TOOL_SPECS: the schemas in a neutral {name, description, parameters} form.
+
+Worker agents get AgentTools. A separate reviewing agent gets AuditorTools, which can read
+the board's history and decisions but change nothing. Workers have no access to the history:
+it records who proposed and rated what, and seeing that would bias their own judgement.
+
+Every tool returns a JSON-serialisable dict. Invalid moves come back as {"error": ...}
+instead of raising, so the model sees what went wrong and can correct itself.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Iterable, Optional, Union
+
+from .board import Board, BoardError
+
+TOOL_SPECS: list[dict] = [
+    {
+        "name": "claim_next",
+        "description": "Take the most pressing open task for you from the shared board. "
+        "Returns {'task': null} when nothing needs you right now. The task's 'kind' says what to do: "
+        "'work' -> do it, then complete_task; 'explore' -> find your own solution, then submit_candidate; "
+        "'inspect' -> check the proposal, then assess_candidate.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "name": "post_task",
+        "description": "Add a task to the shared board, e.g. a subtask you found. Set decision=true when "
+        "several solutions are possible and the swarm should choose one (honeybee-style: explore, "
+        "advertise, inspect, quorum).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string", "description": "Task type, e.g. 'code', 'research', 'test'."},
+                "description": {"type": "string"},
+                "priority": {"type": "number", "description": "Starting urgency, default 1.0."},
+                "depends_on": {"type": "array", "items": {"type": "string"}, "description": "Task ids."},
+                "decision": {"type": "boolean"},
+            },
+            "required": ["type", "description"],
+        },
+    },
+    {
+        "name": "complete_task",
+        "description": "Finish a 'work' task you claimed. Set success=false if you could not do it; the "
+        "task then goes back on the board.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "success": {"type": "boolean"},
+                "result": {"type": "string", "description": "Your output; later tasks receive it."},
+            },
+            "required": ["task_id", "success"],
+        },
+    },
+    {
+        "name": "release_task",
+        "description": "Give a claimed task back without finishing it, e.g. when it is outside your skills.",
+        "parameters": {
+            "type": "object",
+            "properties": {"task_id": {"type": "string"}},
+            "required": ["task_id"],
+        },
+    },
+    {
+        "name": "submit_candidate",
+        "description": "Report your own solution for an 'explore' task. key is a short canonical form of "
+        "its outcome (e.g. the final answer) so identical outcomes from different agents count as the "
+        "same option; use null if you found nothing usable. quality (0 to 1) is your honest estimate.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "content": {"type": "string"},
+                "key": {"type": ["string", "null"]},
+                "quality": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["task_id", "content", "key", "quality"],
+        },
+    },
+    {
+        "name": "assess_candidate",
+        "description": "Rate the proposal in an 'inspect' task after checking it yourself: quality from "
+        "0 (certainly wrong) to 1 (certainly right). Pass the key you were given.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "task_id": {"type": "string"},
+                "key": {"type": "string"},
+                "quality": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["task_id", "key", "quality"],
+        },
+    },
+]
+
+
+AUDITOR_TOOL_SPECS: list[dict] = [
+    {
+        "name": "read_history",
+        "description": "Read the board's history: who posted, claimed, completed, proposed, assessed or decided "
+        "what, oldest first. Pass since=<last seq you saw> to get only newer events, and task_id to follow one task.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "since": {"type": "integer", "description": "Only events with a higher seq. Default 0."},
+                "task_id": {"type": "string"},
+                "limit": {"type": "integer", "description": "Maximum events, default 100."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "get_decision",
+        "description": "State of a decision task: its winner, if decided, and every option with its support.",
+        "parameters": {
+            "type": "object",
+            "properties": {"task_id": {"type": "string"}},
+            "required": ["task_id"],
+        },
+    },
+]
+
+
+def openai_tools(specs: Optional[list[dict]] = None) -> list[dict]:
+    """Tool schemas in the OpenAI Chat Completions format (worker tools by default)."""
+    return [{"type": "function", "function": dict(spec)} for spec in (specs or TOOL_SPECS)]
+
+
+def anthropic_tools(specs: Optional[list[dict]] = None) -> list[dict]:
+    """Tool schemas in the Anthropic Messages API format (worker tools by default)."""
+    return [{"name": s["name"], "description": s["description"], "input_schema": s["parameters"]} for s in (specs or TOOL_SPECS)]
+
+
+class AgentTools:
+    """The board as seen by one agent."""
+
+    def __init__(self, board: Board, agent_id: str, types: Optional[Iterable[str]] = None):
+        self.board = board
+        self.agent_id = agent_id
+        self.types = list(types) if types is not None else None
+
+    def claim_next(self) -> dict:
+        """Take the most pressing open task for you from the shared board."""
+        return self._safe(lambda: {"task": self.board.claim_next(self.agent_id, self.types)})
+
+    def post_task(
+        self,
+        type: str,
+        description: str,
+        priority: float = 1.0,
+        depends_on: Optional[list[str]] = None,
+        decision: bool = False,
+    ) -> dict:
+        """Add a task to the shared board. decision=True lets the swarm choose among options."""
+        return self._safe(
+            lambda: {
+                "task_id": self.board.post_task(type, description, priority, depends_on or [], decision, self.agent_id)
+            }
+        )
+
+    def complete_task(self, task_id: str, success: bool, result: str = "") -> dict:
+        """Finish a work task you claimed; success=False puts it back on the board."""
+        return self._safe(lambda: self.board.complete_task(self.agent_id, task_id, success, result))
+
+    def release_task(self, task_id: str) -> dict:
+        """Give a claimed task back without finishing it."""
+        return self._safe(lambda: self.board.release_task(self.agent_id, task_id))
+
+    def submit_candidate(self, task_id: str, content: str, key: Optional[str], quality: float) -> dict:
+        """Report your own solution for an explore task: outcome key and quality 0..1."""
+        return self._safe(lambda: self.board.submit_candidate(self.agent_id, task_id, content, key, quality))
+
+    def assess_candidate(self, task_id: str, key: str, quality: float) -> dict:
+        """Rate a proposal you inspected, from 0 (certainly wrong) to 1 (certainly right)."""
+        return self._safe(lambda: self.board.assess_candidate(self.agent_id, task_id, key, quality))
+
+    def functions(self) -> list[Callable[..., dict]]:
+        return [getattr(self, spec["name"]) for spec in TOOL_SPECS]
+
+    def call(self, name: str, arguments: Union[dict, str, None] = None) -> dict:
+        """Run a tool by name; arguments may be a dict or a JSON string as most APIs return it."""
+        if name not in {s["name"] for s in TOOL_SPECS}:
+            return {"error": f"unknown tool {name}"}
+        try:
+            args: Any = json.loads(arguments) if isinstance(arguments, str) else (arguments or {})
+        except json.JSONDecodeError as e:
+            return {"error": f"arguments are not valid JSON: {e}"}
+        try:
+            return getattr(self, name)(**args)
+        except TypeError as e:
+            return {"error": f"bad arguments for {name}: {e}"}
+
+    @staticmethod
+    def _safe(fn: Callable[[], dict]) -> dict:
+        try:
+            return fn()
+        except (BoardError, KeyError) as e:
+            return {"error": str(e)}
+
+
+class AuditorTools:
+    """Read-only view of the board for a reviewing agent."""
+
+    specs = AUDITOR_TOOL_SPECS
+
+    def __init__(self, board: Board):
+        self.board = board
+
+    def read_history(self, since: int = 0, task_id: Optional[str] = None, limit: int = 100) -> dict:
+        """Read the board's history (oldest first); since=<last seq seen> returns only newer events."""
+        return AgentTools._safe(lambda: {"events": self.board.history(since, task_id, limit)})
+
+    def get_decision(self, task_id: str) -> dict:
+        """Winner and every option of a decision task."""
+        return AgentTools._safe(lambda: self.board.get_decision(task_id))
+
+    def functions(self) -> list[Callable[..., dict]]:
+        return [getattr(self, spec["name"]) for spec in AUDITOR_TOOL_SPECS]
+
+    def call(self, name: str, arguments: Union[dict, str, None] = None) -> dict:
+        if name not in {s["name"] for s in AUDITOR_TOOL_SPECS}:
+            return {"error": f"unknown tool {name}"}
+        try:
+            args: Any = json.loads(arguments) if isinstance(arguments, str) else (arguments or {})
+        except json.JSONDecodeError as e:
+            return {"error": f"arguments are not valid JSON: {e}"}
+        try:
+            return getattr(self, name)(**args)
+        except TypeError as e:
+            return {"error": f"bad arguments for {name}: {e}"}
