@@ -18,7 +18,7 @@ The promise: agents of similar skill reach **one shared approach** reliably and 
 3. **The history is for humans and reviewers only.** `board.history()` and the read-only `AuditorTools` exist for people and a separate reviewing agent. Worker tool descriptions do not mention logging or the history.
 4. **Swarm settings belong to whoever sets up the swarm.** `quorum`, `scouts` and the other `Config` values are never exposed to worker agents, just as bees don't choose their quorum.
 5. **Honest claims.** The goal is a well-made tool with a clearly stated, evidence-backed promise, not a scientific paper. Don't claim more than the findings show; say what was measured, on which model.
-6. **Model- and framework-agnostic.** The core library has no dependencies and no framework or vendor code. Integrations go on top of `AgentTools` (plain functions plus JSON schemas).
+6. **Model- and framework-agnostic.** The core library has no dependencies and imports no framework or vendor SDK. Each model API's wire format lives in `providers.py` as plain dicts, read by key or attribute so SDK objects and raw JSON both work; a new API format goes there with a round-trip test in `tests/test_providers.py`. Everything else goes on top of `AgentTools`.
 
 ## Decisions so far, and why
 
@@ -42,6 +42,7 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 | `hiveboard/board.py` | the board: tasks, response thresholds, decisions, history |
 | `hiveboard/nest.py` | nest-site selection: sites, dances, decay, scouts, quorum |
 | `hiveboard/tools.py` | `AgentTools` for workers, `AuditorTools` for reviewers, JSON schemas |
+| `hiveboard/providers.py` | tool schemas and tool-call handling per model API (OpenAI incl. compatible APIs, OpenAI Responses, Anthropic, Gemini, Bedrock); no SDK imports |
 | `tests/` | unit tests, run in CI on Python 3.10–3.13 |
 | `sim/coordination_sim.py` | small swarms, all mechanisms compared |
 | `sim/scale_sim.py` | 100 and 1000 agents acting in parallel; uses the library's own `scouts` and `quorum` |
