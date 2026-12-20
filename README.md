@@ -1,10 +1,25 @@
-# quorbee
+# Quorbee
+**Bee-inspired coordination layer for multi-agent AI systems.**  
+Quorum sensing, fading dances, and response thresholds reduce coordination overhead without central control.
+
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](...)
+[![License](https://img.shields.io/badge/license-MIT-green)](...)
+[![Model Agnostic](https://img.shields.io/badge/model-agnostic-purple)](...)
+[![MCP Compatible](https://img.shields.io/badge/MCP-compatible-orange)](...)
 
 Allow agents to coordinate with reduced overhead by using the best teacher as a blueprint: Nature.
 
 quorbee is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework: it speaks the tool formats of the OpenAI, Anthropic, Gemini and Bedrock APIs and of every OpenAI-compatible API natively (see [Use with any model](#use-with-any-model)), agents that speak MCP can join through its MCP server (see [Use from any MCP client](#use-from-any-mcp-client)), and frameworks such as LangGraph, the OpenAI Agents SDK or Google ADK can use its plain functions. So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
 
 Details for the setup can be found [below](#setup).
+
+## Why Quorbee?
+- **No message overhead**: agents never message each other; they read and write a shared board.
+- **Framework-agnostic**: works with OpenAI, Anthropic, Gemini, Bedrock, MCP, LangGraph, and plain Python functions.
+- **Decentralized by design**: quorum sensing replaces a central orchestrator.
+- **Cost-aware**: fading dances and scout limiting reduce token spend in large swarms.
+
+Unlike conversation-driven frameworks (AutoGen, CrewAI) or graph-based orchestration (LangGraph), Quorbee focuses specifically on **coordination**—how agents converge on decisions and distribute work—without requiring a central controller.
 
 ## Motivation
 
@@ -235,6 +250,32 @@ Every change to the board is recorded: who posted, claimed, completed, proposed,
 ### Keeping a board
 
 `Board()` lives in memory. `Board.open("swarm.db")` keeps the board in a SQLite file instead: every change is saved as it happens, and opening the file again restores the board, including open decisions and dances. Call `board.close()` when done. Only one process can hold the file at a time; agents in other processes reach the board through that process, for example the MCP server.
+
+## Works With
+- **Model APIs**: OpenAI Chat Completions, OpenAI Responses API, Anthropic Claude, Google Gemini, Amazon Bedrock, and every OpenAI-compatible endpoint.
+- **Agent frameworks**: LangGraph, OpenAI Agents SDK, Google ADK, LangChain (via plain Python functions).
+- **MCP clients**: Claude Code, Cursor, VS Code, Codex, Gemini CLI, OpenAI Agents SDK.
+- **Languages**: Pure Python 3.10+, zero dependencies.
+
+## Use Cases
+- Coordinating multiple coding agents on a shared codebase without message storms.
+- Running large agent swarms (100–1000 agents) that need to converge on a decision.
+- Reducing token spend in multi-agent research or analysis pipelines.
+- Adding decentralized decision-making to LangGraph or OpenAI Agents SDK workflows.
+- Auditing what a swarm did without exposing workers to each other’s reasoning.
+
+## FAQ
+**Is Quorbee a replacement for LangGraph or CrewAI?**  
+No. Quorbee is a coordination layer, not a full agent framework. It can be used inside LangGraph, the OpenAI Agents SDK, or alongside CrewAI/AutoGen.
+
+**Does Quorbee require a central orchestrator?**  
+No. Decisions emerge through quorum sensing on a shared board. There is no central controller.
+
+**Which models has it been tested with?**  
+It has been calibrated on Qwen2.5-7B-Instruct. The tool formats are checked against OpenAI, Anthropic, Gemini, and Bedrock SDK types, but live runs with every model are not yet exhaustive.
+
+**Can agents change swarm settings?**  
+No. Quorum, scout count, and quality thresholds are set by the human operator.
 
 ### Settings
 
