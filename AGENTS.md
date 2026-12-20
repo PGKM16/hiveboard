@@ -49,6 +49,7 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 | `sim/coordination_sim.py` | small swarms, all mechanisms compared |
 | `sim/scale_sim.py` | 100 and 1000 agents acting in parallel; uses the library's own `scouts` and `quorum` |
 | `experiments/calibration/` | Kaggle notebook measuring judgement and sycophancy of a real model |
+| `experiments/swarm/` | Kaggle notebook: swarms of real model agents using the tools on their own, against a majority vote |
 | `docs/findings.md` | results summary; update it when new evidence changes a decision |
 
 The simulations run the library's own decision code, so their results describe what the library does. Keep it that way: don't reimplement mechanisms inside `sim/`.
@@ -63,7 +64,7 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 ```
 
 * Work on a branch and merge into `main` through a pull request once CI passes. Don't force-push `main`.
-* After changing the library or `experiments/calibration/*.py`, rebuild the notebook: `python experiments/calibration/build_notebook.py` (needs `nbformat`).
+* After changing the library or an experiment's `*.py`, rebuild its notebook: `python experiments/calibration/build_notebook.py` and `python experiments/swarm/build_notebook.py` (need `nbformat`). `python experiments/swarm/swarm.py --dry-run` (with `experiments/calibration` and the repository root on `PYTHONPATH`) checks the swarm harness without a GPU.
 * If a change affects results, rerun the relevant simulation and update `docs/findings.md` and the README so every published number matches the code.
 
 ## Next steps
@@ -71,7 +72,7 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 Ordered by importance for real use with current frontier models:
 
 1. **Pluggable key and quality.** Let users pass a function that decides when two proposals count as the same option (e.g. "which tests pass" for code) and an assessor for quality (tests, linters, a build; an LLM rating as fallback). Without this, decisions only work for short, exact answers.
-2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness; no model has yet used `AgentTools` on its own. The MCP server makes this easy: several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
+2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. `experiments/swarm/` lets Qwen2.5-7B use the tools on its own on MATH (not yet run); after that, frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
 3. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
 4. **Calibrate more models and task types** with `experiments/calibration/`.
 

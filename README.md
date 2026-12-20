@@ -258,7 +258,7 @@ python sim/coordination_sim.py                 # small swarms, all mechanisms
 python sim/scale_sim.py 100 1000               # large swarms acting in parallel
 ```
 
-The calibration experiment with a real model runs on Kaggle; see [experiments/calibration](experiments/calibration).
+The calibration experiment with a real model runs on Kaggle; see [experiments/calibration](experiments/calibration). The end-to-end test, in which a real model's agents use the tools on their own, runs there too; see [experiments/swarm](experiments/swarm).
 
 ## References
 
