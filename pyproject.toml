@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "hiveboard"
+name = "quorbee"
 version = "0.8.0"
 description = "Coordination for LLM agent swarms modelled on honeybees: a shared board with quorum decisions and response-threshold task allocation."
 readme = "README.md"
@@ -16,10 +16,10 @@ dependencies = []
 test = ["pytest"]
 
 [project.scripts]
-hiveboard-mcp = "hiveboard.mcp:main"
+quorbee-mcp = "quorbee.mcp:main"
 
 [tool.setuptools]
-packages = ["hiveboard"]
+packages = ["quorbee"]
 
 [project.urls]
-Homepage = "https://github.com/PGKM16/hiveboard"
+Homepage = "https://github.com/PGKM16/quorbee"

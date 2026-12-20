@@ -1,7 +1,7 @@
-"""End-to-end test: swarms of real model agents use hiveboard on their own, through tool calls.
+"""End-to-end test: swarms of real model agents use quorbee on their own, through tool calls.
 
 Each MATH problem is a decision task on its own board, worked by a swarm of agents. Every agent
-is one conversation with the model, which gets hiveboard's tools in the OpenAI format and decides
+is one conversation with the model, which gets quorbee's tools in the OpenAI format and decides
 itself what to call; its calls are run with AgentTools.handle(response, "openai"), as any user's
 agent loop would. Nothing is forced: the model writes its own keys and quality ratings.
 
@@ -26,8 +26,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from grading import extract_answer, same
-from hiveboard import AgentTools, Board, Config
-from hiveboard.mcp import WORKER_INSTRUCTIONS
+from quorbee import AgentTools, Board, Config
+from quorbee.mcp import WORKER_INSTRUCTIONS
 
 SYSTEM = (
     WORKER_INSTRUCTIONS
@@ -92,7 +92,7 @@ def parse_tool_calls(text: str) -> dict:
             name, args = data["name"], json.dumps(data.get("arguments") or {})
         except (json.JSONDecodeError, KeyError, TypeError):
             found = re.search(r'"name"\s*:\s*"([^"]+)"', raw)
-            name, args = (found.group(1) if found else "invalid"), raw  # hiveboard reports the bad JSON to the model
+            name, args = (found.group(1) if found else "invalid"), raw  # quorbee reports the bad JSON to the model
         calls.append({"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": args}})
     content = text.split("<tool_call>")[0].strip()
     message = {"role": "assistant", "content": content or None}

@@ -1,4 +1,4 @@
-"""hiveboard: insect-inspired coordination for LLM agent swarms."""
+"""quorbee: insect-inspired coordination for LLM agent swarms."""
 
 from .board import Board, BoardError, Config, Task
 from .nest import NestSiteDecision, Site

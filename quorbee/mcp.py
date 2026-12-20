@@ -3,8 +3,8 @@
 Any MCP client (Claude Code, Codex, Cursor, Gemini CLI, VS Code, the OpenAI Agents SDK, ...)
 can join a swarm without integration code. Run it:
 
-    python -m hiveboard.mcp --port 8765
-    (or: hiveboard-mcp --port 8765)
+    python -m quorbee.mcp --port 8765
+    (or: quorbee-mcp --port 8765)
 
 and point each agent at its own address:
 
@@ -17,7 +17,7 @@ The reviewer endpoint needs the audit token printed at start-up, sent as
 rated what, and seeing that would bias their own judgement. With --token, worker endpoints
 need a token as well, so only agents you set up can join.
 
-The board is kept in a file (hiveboard.db by default, --board to choose, --memory for
+The board is kept in a file (quorbee.db by default, --board to choose, --memory for
 none), so a restarted server carries on where it stopped. Tasks held by an agent that
 stops answering go back on the board after --claim-timeout seconds (30 minutes by default).
 
@@ -28,7 +28,7 @@ event streams. Swarm settings (quorum, scouts, ...) are fixed by whoever starts 
 Clients that only start local servers as a subprocess (such as Claude Desktop) use the bridge,
 which passes MCP messages between its stdin/stdout and the server:
 
-    hiveboard-mcp bridge http://127.0.0.1:8765/mcp/<agent_id>
+    quorbee-mcp bridge http://127.0.0.1:8765/mcp/<agent_id>
 """
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ def _method(tools: _ToolSet, instructions: str, method: str, params: dict) -> di
         return {
             "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "hiveboard", "version": _version()},
+            "serverInfo": {"name": "quorbee", "version": _version()},
             "instructions": instructions,
         }
     if method == "ping" or method.startswith("notifications/"):
@@ -290,10 +290,10 @@ def bridge(url: str, token: Optional[str] = None, stdin: Optional[BinaryIO] = No
         except urllib.error.HTTPError as e:
             body = e.read()
             if not body.startswith(b"{\"jsonrpc\""):  # an HTTP-level refusal (token, address), not an MCP answer
-                reply(message, f"hiveboard server answered HTTP {e.code}: {body.decode(errors='replace')[:200]}")
+                reply(message, f"quorbee server answered HTTP {e.code}: {body.decode(errors='replace')[:200]}")
                 continue
         except (urllib.error.URLError, OSError) as e:
-            reply(message, f"cannot reach the hiveboard server at {url}: {e}")
+            reply(message, f"cannot reach the quorbee server at {url}: {e}")
             continue
         if body:
             stdout.write(body.strip() + b"\n")
@@ -302,14 +302,14 @@ def bridge(url: str, token: Optional[str] = None, stdin: Optional[BinaryIO] = No
 
 def bridge_main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser(
-        prog="hiveboard-mcp bridge",
-        description="Connect a stdio-only MCP client (such as Claude Desktop) to a running hiveboard MCP server.",
+        prog="quorbee-mcp bridge",
+        description="Connect a stdio-only MCP client (such as Claude Desktop) to a running quorbee MCP server.",
     )
     parser.add_argument("url", help="the agent's address, e.g. http://127.0.0.1:8765/mcp/desktop-1")
-    parser.add_argument("--token", help="bearer token, if the server needs one (default: $HIVEBOARD_TOKEN)")
+    parser.add_argument("--token", help="bearer token, if the server needs one (default: $QUORBEE_TOKEN)")
     args = parser.parse_args(argv)
     try:
-        bridge(args.url, args.token or os.environ.get("HIVEBOARD_TOKEN"))
+        bridge(args.url, args.token or os.environ.get("QUORBEE_TOKEN"))
     except KeyboardInterrupt:
         pass
 
@@ -319,12 +319,12 @@ def main(argv: Optional[list[str]] = None) -> None:
     if argv[:1] == ["bridge"]:
         return bridge_main(argv[1:])
     parser = argparse.ArgumentParser(
-        prog="hiveboard-mcp",
-        description="Serve one shared hiveboard to MCP clients. 'hiveboard-mcp bridge URL' connects stdio-only clients.",
+        prog="quorbee-mcp",
+        description="Serve one shared quorbee to MCP clients. 'quorbee-mcp bridge URL' connects stdio-only clients.",
     )
     parser.add_argument("--host", default="127.0.0.1", help="interface to listen on (default: this machine only)")
     parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--board", default="hiveboard.db", help="file that keeps the board (default: hiveboard.db)")
+    parser.add_argument("--board", default="quorbee.db", help="file that keeps the board (default: quorbee.db)")
     parser.add_argument("--memory", action="store_true", help="keep the board in memory only; it is lost on exit")
     parser.add_argument("--token", help="require this bearer token on worker endpoints")
     parser.add_argument("--audit-token", help="bearer token for /audit (default: a random one, printed at start-up)")
@@ -346,9 +346,9 @@ def main(argv: Optional[list[str]] = None) -> None:
         try:
             board = Board.open(args.board, config)
         except StoreError as e:
-            parser.exit(1, f"hiveboard-mcp: {e}\n")
+            parser.exit(1, f"quorbee-mcp: {e}\n")
     server = MCPServer(board, args.host, args.port, args.token, args.audit_token, tuple(args.allow_origin))
-    print(f"hiveboard MCP server on {server.url}", file=sys.stderr)
+    print(f"quorbee MCP server on {server.url}", file=sys.stderr)
     where = "in memory only (lost on exit)" if args.memory else f"kept in {os.path.abspath(args.board)}"
     print(f"  board:    {where}, {len(board.snapshot())} tasks", file=sys.stderr)
     print(f"  workers:  {server.url}/mcp/<agent_id>", file=sys.stderr)

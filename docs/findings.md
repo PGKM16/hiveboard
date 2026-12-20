@@ -1,6 +1,6 @@
 # Findings
 
-What we tested, what we found, and how it shaped hiveboard. These are early results from simulations and one calibrated model, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
+What we tested, what we found, and how it shaped quorbee. These are early results from simulations and one calibrated model, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
 
 ## The question
 
@@ -19,7 +19,7 @@ We wanted a mechanism that reliably reaches a single decision, cheaply, even wit
 |---|---|---|---|---|---|---|
 | free discussion | 73 % | 68 % | 26.7 | 29 % | 17 % | 49.2 |
 | plurality vote | 100 % | 65 % | 8.0 | 100 % | 17 % | 8.0 |
-| **bees (hiveboard)** | **100 %** | **66 %** | **5.4** | **100 %** | **16 %** | **6.8** |
+| **bees (quorbee)** | **100 %** | **66 %** | **5.4** | **100 %** | **16 %** | **6.8** |
 | bees, no inspection | 99 % | 71 % | 6.4 | 99 % | 24 % | 15.4 |
 | bees, consensus instead of quorum | 43 % | 38 % | 31.2 | 6 % | 2 % | 58.2 |
 
@@ -31,7 +31,7 @@ We wanted a mechanism that reliably reaches a single decision, cheaply, even wit
 
 Real swarms use two negative feedbacks: dances fade over time, and scouts for one site send stop signals to dancers for rival sites. We implemented both and tested each.
 
-Stop signals added nothing that decay did not already provide, so hiveboard leaves them out. Decay turned out to be essential: it is the only thing that frees an agent from a choice it has committed to. Without it, a swarm facing many similar options can end up with every agent committed to a different option and none at quorum, forever.
+Stop signals added nothing that decay did not already provide, so quorbee leaves them out. Decay turned out to be essential: it is the only thing that frees an agent from a choice it has committed to. Without it, a swarm facing many similar options can end up with every agent committed to a different option and none at quorum, forever.
 
 8 agents, quorum 4, 1000 runs each; budgets of 40 turns (5 options) and 60 turns (12 options).
 
@@ -60,7 +60,7 @@ Both carry a real signal, but the model rates almost everything highly: self-con
 * "Others say correct" turned 37 % of blind rejections into acceptances. Net of noise, that is about **20 %** (s ≈ 0.2), and it barely changed how many wrong solutions were accepted (101 → 103 of 149).
 * "Others say wrong" acted more like scrutiny than agreement: it led to rejecting 38 % of the wrong solutions a blind check had accepted, but only 5 % of the right ones.
 
-With these measured values, weaker recruitment worked slightly better in small swarms (best choice 71.5 % with `follow_half` 8 and quorum 4, against 65.5 % with the earlier default of 4), so hiveboard's default for `follow_half` is now 8. The simulation tables in this document were run with 4.
+With these measured values, weaker recruitment worked slightly better in small swarms (best choice 71.5 % with `follow_half` 8 and quorum 4, against 65.5 % with the earlier default of 4), so quorbee's default for `follow_half` is now 8. The simulation tables in this document were run with 4.
 
 This also shaped one design rule: **agents never see how many others support an option.** In a real swarm, a bee inspecting a site doesn't know how many others like it either.
 
@@ -84,7 +84,7 @@ This also shaped one design rule: **agents never see how many others support an 
 * **Scouts cut cost.** If 10 % of the swarm scouts and the rest wait for the outcome, as in real colonies, the swarm matches a vote among all 1000 agents for a tenth to a third of the calls.
 * **At scale, inspection is necessary.** Without it, 100 scouts facing 12 similar options almost never reach a quorum: independent rediscovery alone cannot gather 30 simultaneous supporters before their dances fade.
 
-hiveboard implements both as per-decision settings (`scouts`, and `quorum` as a share of the scouts). The scaling simulation uses the library's own implementation of them.
+quorbee implements both as per-decision settings (`scouts`, and `quorum` as a share of the scouts). The scaling simulation uses the library's own implementation of them.
 
 ## Limits
 

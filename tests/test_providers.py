@@ -9,8 +9,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from hiveboard import PROVIDERS, TOOL_SPECS, AgentTools, AuditorTools, Board, tool_schemas
-from hiveboard.providers import extract_calls
+from quorbee import PROVIDERS, TOOL_SPECS, AgentTools, AuditorTools, Board, tool_schemas
+from quorbee.providers import extract_calls
 
 POST = {"type": "code", "description": "write it"}
 

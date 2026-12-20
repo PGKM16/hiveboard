@@ -46,7 +46,7 @@ class SQLiteStore:
         if found is None:
             self.db.execute("INSERT INTO meta VALUES ('format', ?)", (str(FORMAT),))
         elif int(found) != FORMAT:
-            raise StoreError(f"{path} has board format {found}; this version of hiveboard reads format {FORMAT}")
+            raise StoreError(f"{path} has board format {found}; this version of quorbee reads format {FORMAT}")
 
     def _meta(self, name: str) -> Optional[str]:
         row = self.db.execute("SELECT value FROM meta WHERE name = ?", (name,)).fetchone()

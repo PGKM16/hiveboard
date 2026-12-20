@@ -1,11 +1,11 @@
-# End-to-end: a swarm of real model agents uses hiveboard on its own
+# End-to-end: a swarm of real model agents uses quorbee on its own
 
-The calibration experiment measured how well a model judges; the simulations showed which rules work. Both drove the agents through a harness. This experiment lets the model drive itself: each agent is a conversation with the model, which gets hiveboard's tools and calls them on its own (next step 2 in [AGENTS.md](../../AGENTS.md)).
+The calibration experiment measured how well a model judges; the simulations showed which rules work. Both drove the agents through a harness. This experiment lets the model drive itself: each agent is a conversation with the model, which gets quorbee's tools and calls them on its own (next step 2 in [AGENTS.md](../../AGENTS.md)).
 
 ## What it does
 
 1. Each of 50 MATH problems (levels 4–5, as in the calibration run) is a decision task on its own board, worked by a swarm of 5 agents. Agents start two rounds apart, as real agents rarely start at the same moment.
-2. Every agent gets hiveboard's tools in the OpenAI format. Its tool calls run through `AgentTools.handle(response, "openai")`, as in any user's agent loop. The model writes its own answers, keys and quality ratings.
+2. Every agent gets quorbee's tools in the OpenAI format. Its tool calls run through `AgentTools.handle(response, "openai")`, as in any user's agent loop. The model writes its own answers, keys and quality ratings.
 3. An agent that ends its turn without calling a tool waits a few rounds, then is asked to check the board again, as an agent runner would. The board's clock counts rounds, so results don't depend on the hardware's speed.
 4. Baseline: a majority vote over 5 independent solutions per problem (answers grouped by mathematical equivalence), and a single agent.
 5. Reports how often swarms decide, how often they are right, their cost in calls and tokens, tool-call errors, whether self-reported quality separates right from wrong (AUC), and how often equivalent answers were filed under different keys.

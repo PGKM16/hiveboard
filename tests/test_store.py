@@ -5,8 +5,8 @@ import time
 
 import pytest
 
-from hiveboard import Board, Config
-from hiveboard.store import StoreError
+from quorbee import Board, Config
+from quorbee.store import StoreError
 
 
 class Clock:

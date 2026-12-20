@@ -1,13 +1,13 @@
-# Working on hiveboard
+# Working on quorbee
 
 Guidance for anyone working on this repository, human or AI coding agent. It records the design decisions that are not obvious from the code, the evidence behind them, and what comes next. Read it before changing the library.
 
-## What hiveboard is
+## What quorbee is
 
 A coordination layer for LLM agent swarms, modelled on how honeybees reach collective decisions. Agents never message each other; they only read and write a shared board. Two mechanisms run on it:
 
-* **Decisions** follow honeybee nest-site selection: options are sites, agents explore or follow dances, inspect sites themselves, dance with a strength that fades over time, and a site wins at a quorum of simultaneous supporters (`hiveboard/nest.py`).
-* **Work** is shared out by response thresholds, as in ant and bee colonies (`hiveboard/board.py`).
+* **Decisions** follow honeybee nest-site selection: options are sites, agents explore or follow dances, inspect sites themselves, dance with a strength that fades over time, and a site wins at a quorum of simultaneous supporters (`quorbee/nest.py`).
+* **Work** is shared out by response thresholds, as in ant and bee colonies (`quorbee/board.py`).
 
 The promise: agents of similar skill reach **one shared approach** reliably and cheaply, without leaders, herding or endless discussion. Picking the best option is welcome but secondary. See `docs/findings.md` for the evidence.
 
@@ -39,12 +39,12 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 
 | Path | Contents |
 |---|---|
-| `hiveboard/board.py` | the board: tasks, response thresholds, decisions, history |
-| `hiveboard/nest.py` | nest-site selection: sites, dances, decay, scouts, quorum |
-| `hiveboard/tools.py` | `AgentTools` for workers, `AuditorTools` for reviewers, JSON schemas |
-| `hiveboard/providers.py` | tool schemas and tool-call handling per model API (OpenAI incl. compatible APIs, OpenAI Responses, Anthropic, Gemini, Bedrock); no SDK imports |
-| `hiveboard/store.py` | SQLite file behind `Board.open(path)`: every change saved as it happens, one process per file |
-| `hiveboard/mcp.py` | MCP server (Streamable HTTP, stdlib only): one board for a swarm, `/mcp/<agent_id>` for workers, token-protected `/audit` for reviewers; `bridge` for stdio-only clients such as Claude Desktop |
+| `quorbee/board.py` | the board: tasks, response thresholds, decisions, history |
+| `quorbee/nest.py` | nest-site selection: sites, dances, decay, scouts, quorum |
+| `quorbee/tools.py` | `AgentTools` for workers, `AuditorTools` for reviewers, JSON schemas |
+| `quorbee/providers.py` | tool schemas and tool-call handling per model API (OpenAI incl. compatible APIs, OpenAI Responses, Anthropic, Gemini, Bedrock); no SDK imports |
+| `quorbee/store.py` | SQLite file behind `Board.open(path)`: every change saved as it happens, one process per file |
+| `quorbee/mcp.py` | MCP server (Streamable HTTP, stdlib only): one board for a swarm, `/mcp/<agent_id>` for workers, token-protected `/audit` for reviewers; `bridge` for stdio-only clients such as Claude Desktop |
 | `tests/` | unit tests, run in CI on Python 3.10–3.13 |
 | `sim/coordination_sim.py` | small swarms, all mechanisms compared |
 | `sim/scale_sim.py` | 100 and 1000 agents acting in parallel; uses the library's own `scouts` and `quorum` |

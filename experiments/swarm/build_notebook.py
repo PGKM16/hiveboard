@@ -16,9 +16,9 @@ md = lambda s: cells.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
 code = lambda s: cells.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
 
 md("""
-# End-to-end: a swarm of real model agents uses hiveboard on its own
+# End-to-end: a swarm of real model agents uses quorbee on its own
 
-So far every hiveboard experiment drove the agents through a harness. Here the model itself decides what to do: each agent is a conversation with **Qwen2.5-7B-Instruct**, which gets hiveboard's tools in the OpenAI format and calls them on its own. Its calls run through `AgentTools.handle(response, "openai")`, exactly as in any user's agent loop. Nothing is forced: the model writes its own answers, keys and quality ratings.
+So far every quorbee experiment drove the agents through a harness. Here the model itself decides what to do: each agent is a conversation with **Qwen2.5-7B-Instruct**, which gets quorbee's tools in the OpenAI format and calls them on its own. Its calls run through `AgentTools.handle(response, "openai")`, exactly as in any user's agent loop. Nothing is forced: the model writes its own answers, keys and quality ratings.
 
 * Each MATH problem (levels 4–5) is a **decision task** on its own board, worked by a swarm of 5 agents that start a little apart.
 * An agent that ends its turn without a tool call waits a few rounds and is asked to check the board again, as an agent runner would.
@@ -49,9 +49,9 @@ API_MODEL = None                        # e.g. "qwen/qwen-2.5-7b-instruct"
 code("!pip install -q math-verify")
 
 md("## Code (embedded, so nothing needs uploading)")
-code("import os\nos.makedirs('hiveboard', exist_ok=True)")
+code("import os\nos.makedirs('quorbee', exist_ok=True)")
 for name in ["__init__.py", "board.py", "nest.py", "providers.py", "store.py", "tools.py", "mcp.py"]:
-    code(f"%%writefile hiveboard/{name}\n" + (HB / "hiveboard" / name).read_text())
+    code(f"%%writefile quorbee/{name}\n" + (HB / "quorbee" / name).read_text())
 code("%%writefile grading.py\n" + (HB / "experiments" / "calibration" / "grading.py").read_text())
 code("%%writefile swarm.py\n" + (HERE / "swarm.py").read_text())
 

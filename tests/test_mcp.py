@@ -6,8 +6,8 @@ import urllib.request
 
 import pytest
 
-from hiveboard import Board
-from hiveboard.mcp import MCPServer, PROTOCOL_VERSIONS
+from quorbee import Board
+from quorbee.mcp import MCPServer, PROTOCOL_VERSIONS
 
 
 class AlwaysEngage:
@@ -58,7 +58,7 @@ AUDIT = {"Authorization": "Bearer audit-secret"}
 def test_initialize_negotiates_the_protocol_version(server):
     result = rpc(server, "/mcp/a", "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})["result"]
     assert result["protocolVersion"] == "2025-06-18"
-    assert result["serverInfo"]["name"] == "hiveboard" and "tools" in result["capabilities"]
+    assert result["serverInfo"]["name"] == "quorbee" and "tools" in result["capabilities"]
     future = rpc(server, "/mcp/a", "initialize", {"protocolVersion": "2099-01-01"})["result"]
     assert future["protocolVersion"] == PROTOCOL_VERSIONS[0]
 
@@ -153,7 +153,7 @@ def test_get_and_delete_are_not_offered(server):
 def run_bridge(url, lines, token=None):
     import io
 
-    from hiveboard.mcp import bridge
+    from quorbee.mcp import bridge
 
     out = io.BytesIO()
     bridge(url, token, io.BytesIO(b"".join(json.dumps(m).encode() + b"\n" for m in lines)), out)
@@ -204,7 +204,7 @@ def test_a_crashed_server_restarts_with_its_board(tmp_path):
 
     def start():
         process = subprocess.Popen(
-            [sys.executable, "-m", "hiveboard.mcp", "--port", str(port), "--board", board, "--audit-token", "tok"],
+            [sys.executable, "-m", "quorbee.mcp", "--port", str(port), "--board", board, "--audit-token", "tok"],
             stderr=subprocess.PIPE,
         )
         for _ in range(100):
