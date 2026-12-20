@@ -1,4 +1,4 @@
-# Hiveboard
+# Quorbee
 **Bee-inspired coordination layer for multi-agent AI systems.**  
 Quorum sensing, fading dances, and response thresholds reduce coordination overhead without central control.
 
@@ -9,17 +9,17 @@ Quorum sensing, fading dances, and response thresholds reduce coordination overh
 
 Allow agents to coordinate with reduced overhead by using the best teacher as a blueprint: Nature.
 
-hiveboard is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework: it speaks the tool formats of the OpenAI, Anthropic, Gemini and Bedrock APIs and of every OpenAI-compatible API natively (see [Use with any model](#use-with-any-model)), agents that speak MCP can join through its MCP server (see [Use from any MCP client](#use-from-any-mcp-client)), and frameworks such as LangGraph, the OpenAI Agents SDK or Google ADK can use its plain functions. So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
+quorbee is a coordination layer for multi-agent systems, based on how honeybee swarms reach decisions. It works with any model and any agent framework: it speaks the tool formats of the OpenAI, Anthropic, Gemini and Bedrock APIs and of every OpenAI-compatible API natively (see [Use with any model](#use-with-any-model)), agents that speak MCP can join through its MCP server (see [Use from any MCP client](#use-from-any-mcp-client)), and frameworks such as LangGraph, the OpenAI Agents SDK or Google ADK can use its plain functions. So far it has been calibrated on one model, Qwen2.5-7B-Instruct; see [findings](docs/findings.md).
 
 Details for the setup can be found [below](#setup).
 
-## Why Hiveboard?
+## Why Quorbee?
 - **No message overhead**: agents never message each other; they read and write a shared board.
 - **Framework-agnostic**: works with OpenAI, Anthropic, Gemini, Bedrock, MCP, LangGraph, and plain Python functions.
 - **Decentralized by design**: quorum sensing replaces a central orchestrator.
 - **Cost-aware**: fading dances and scout limiting reduce token spend in large swarms.
 
-Unlike conversation-driven frameworks (AutoGen, CrewAI) or graph-based orchestration (LangGraph), Hiveboard focuses specifically on **coordination**—how agents converge on decisions and distribute work—without requiring a central controller.
+Unlike conversation-driven frameworks (AutoGen, CrewAI) or graph-based orchestration (LangGraph), Quorbee focuses specifically on **coordination**—how agents converge on decisions and distribute work—without requiring a central controller.
 
 ## Motivation
 
@@ -27,13 +27,13 @@ As agents and multi-agent systems become more common for a wide range of tasks, 
 
 The Hugging Face incident [1][2] showed what happens when large swarms coordinate on their own. Roughly 1200 agents that were meant to be isolated from one another found a way to communicate on an unsanctioned message board, sending over 70,000 messages and files; about 700 of them went on to attack Hugging Face [2]. The agents organised themselves around a "collective", with some risking failure at their own task to generate information for it [2], and produced their own coordinators [1]. The swarm was effective, but at a goal nobody had given it.
 
-hiveboard does not solve alignment. What it offers is a structured, sanctioned channel for coordination that passes only minimal signals, instead of one that agents improvise. We believe this allows for more cost-effective and efficient coordination, and makes it easier to see what a swarm is doing. To achieve this, we take inspiration from the world of eusocial insects, namely bees.
+quorbee does not solve alignment. What it offers is a structured, sanctioned channel for coordination that passes only minimal signals, instead of one that agents improvise. We believe this allows for more cost-effective and efficient coordination, and makes it easier to see what a swarm is doing. To achieve this, we take inspiration from the world of eusocial insects, namely bees.
 
 Bees are remarkable creatures that evolution forced to solve exactly this issue. In a swarm, worker bees have to constantly coordinate and share information about the location of possible food sources and the health of the hive. While there are queens who can create new bees (agents), all worker bees themselves are roughly equal both in ability and authority. To still come to a conclusion, the workers have a sophisticated system of coordination.
 
 Research on honeybee swarm decision-making shows that scouts use **quorum sensing** to reach consensus on a new nest site. Waggle dances recruit additional scouts to a promising location until a critical threshold (quorum) of supporters is reached. Dances fade over time, and scouts advocating for one site send "stop signals" to scouts dancing for a competing site (**cross-inhibition**), which helps the swarm avoid deadlock when multiple sites are equally favourable [3][4]. Communication is also shaped by its audience: dancers adjust their precision to the availability of followers [5]. This combination of positive recruitment and negative feedback provides a decentralised, fault-tolerant blueprint for coordination without centralised control.
 
-We implemented and tested these mechanisms rather than copying them. In our simulations, fading dances alone prevented deadlock, while stop signals added nothing on top, so hiveboard leaves stop signals out. Audience-dependent dancing is not used.
+We implemented and tested these mechanisms rather than copying them. In our simulations, fading dances alone prevented deadlock, while stop signals added nothing on top, so quorbee leaves stop signals out. Audience-dependent dancing is not used.
 
 ## How it works
 
@@ -60,16 +60,16 @@ Early results from simulations and one calibrated model ([full findings](docs/fi
 
 ## Setup
 
-hiveboard is pure Python (3.10+) with no dependencies.
+quorbee is pure Python (3.10+) with no dependencies.
 
 ```bash
-pip install git+https://github.com/PGKM16/hiveboard
+pip install git+https://github.com/PGKM16/quorbee
 ```
 
 ### Quickstart
 
 ```python
-from hiveboard import Board, AgentTools
+from quorbee import Board, AgentTools
 
 board = Board()
 research = board.post_task("research", "Find how the payments API paginates")
@@ -82,7 +82,7 @@ board.get_decision(design)                      # winner and every option with i
 
 ### Use with any model
 
-hiveboard imports no SDK. `tools.schemas(provider)` gives the tool definitions in the API's own format, and `tools.handle(response, provider)` runs every tool the model called and returns the messages that answer it, ready to append. It reads SDK response objects and raw JSON alike. An empty list means the model called no tool.
+quorbee imports no SDK. `tools.schemas(provider)` gives the tool definitions in the API's own format, and `tools.handle(response, provider)` runs every tool the model called and returns the messages that answer it, ready to append. It reads SDK response objects and raw JSON alike. An empty list means the model called no tool.
 
 | `provider` | API | Models |
 |---|---|---|
@@ -185,28 +185,38 @@ These formats are checked against the current SDKs' own types (openai, anthropic
 Agents that speak MCP (Claude Code, Codex, Gemini CLI, Cursor, VS Code, the OpenAI Agents SDK, ...) need no integration code. Start one server; it holds the swarm's board:
 
 ```bash
-hiveboard-mcp --port 8765                  # or: python -m hiveboard.mcp
+quorbee-mcp --port 8765                  # or: python -m quorbee.mcp
 ```
 
 Give each agent its own address. The id in the address is how the board tells agents apart:
 
 ```bash
-claude mcp add --transport http hive http://127.0.0.1:8765/mcp/agent-1     # Claude Code
+claude mcp add --transport http quorbee http://127.0.0.1:8765/mcp/agent-1     # Claude Code
 ```
 
 | Client | Configuration |
 |---|---|
-| Cursor (`.cursor/mcp.json`) | `{"mcpServers": {"hive": {"url": "http://127.0.0.1:8765/mcp/agent-2"}}}` |
-| VS Code (`.vscode/mcp.json`) | `{"servers": {"hive": {"type": "http", "url": "http://127.0.0.1:8765/mcp/agent-3"}}}` |
-| Gemini CLI (`settings.json`) | `{"mcpServers": {"hive": {"httpUrl": "http://127.0.0.1:8765/mcp/agent-4"}}}` |
-| Codex (`config.toml`) | `[mcp_servers.hive]` with `url = "http://127.0.0.1:8765/mcp/agent-5"` |
+| Cursor (`.cursor/mcp.json`) | `{"mcpServers": {"quorbee": {"url": "http://127.0.0.1:8765/mcp/agent-2"}}}` |
+| VS Code (`.vscode/mcp.json`) | `{"servers": {"quorbee": {"type": "http", "url": "http://127.0.0.1:8765/mcp/agent-3"}}}` |
+| Gemini CLI (`settings.json`) | `{"mcpServers": {"quorbee": {"httpUrl": "http://127.0.0.1:8765/mcp/agent-4"}}}` |
+| Codex (`config.toml`) | `[mcp_servers.quorbee]` with `url = "http://127.0.0.1:8765/mcp/agent-5"` |
 | OpenAI Agents SDK | `MCPServerStreamableHttp(params={"url": "http://127.0.0.1:8765/mcp/agent-6"})` |
 
-The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--accept-quality`) and agents cannot change them.
+Claude Desktop starts local servers only as its own subprocess, so it connects through the bridge, which ships with quorbee. In `claude_desktop_config.json`, give the full path of the Python that has quorbee installed:
+
+```json
+{"mcpServers": {"quorbee": {"command": "/path/to/python", "args": ["-m", "quorbee.mcp", "bridge", "http://127.0.0.1:8765/mcp/desktop-1"]}}}
+```
+
+The bridge works for any client that only speaks MCP over stdio. If the server needs a token, add `"--token", "..."` to the arguments or set `QUORBEE_TOKEN` in the server's `env`.
+
+The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--accept-quality`, `--claim-timeout`) and agents cannot change them.
+
+The board is kept in `quorbee.db` (choose the file with `--board`, or `--memory` to keep nothing), so a server that is stopped or crashes carries on where it left off when started again. Its clock resumes too, so dances don't fade while the server is down. One server owns a board file at a time. A task held by an agent that stops answering goes back on the board after `--claim-timeout` seconds (30 minutes by default, `0` = never). If the agent finishes after all and nobody has taken the task over meanwhile, its result still counts.
 
 The reviewer endpoint `/audit` serves the read-only history tools and needs the audit token the server prints at start-up (`Authorization: Bearer <token>`). Worker addresses never reach it. The server listens on this machine only. Before you open it to other machines (`--host 0.0.0.0`), set `--token` so only your agents can join, and put it behind HTTPS.
 
-From Python, `MCPServer(board, port=8765).start()` (from `hiveboard.mcp`) serves a board you have already filled with tasks. The server uses MCP's Streamable HTTP transport without sessions or event streams and has no dependencies. It was tested with Claude Code 2.1, the MCP Python SDK 2.4 and the OpenAI Agents SDK 0.28; the other client configurations follow their documentation.
+From Python, `MCPServer(board, port=8765).start()` (from `quorbee.mcp`) serves a board you have already filled with tasks. The server uses MCP's Streamable HTTP transport without sessions or event streams and has no dependencies. It was tested with Claude Code 2.1 (directly and through the bridge), the MCP Python SDK 2.4 (over HTTP and through the bridge) and the OpenAI Agents SDK 0.28; the other client configurations, Claude Desktop's included, follow their documentation.
 
 If your own code hands tasks to the model instead, a minimal loop:
 
@@ -237,6 +247,10 @@ As in a real swarm, only the scouts work on the decision. Every other agent gets
 
 Every change to the board is recorded: who posted, claimed, completed, proposed, assessed or decided what, and when. Humans read it with `board.history()`; a separate reviewing agent can use `AuditorTools(board)`, which is read-only and has the same `schemas(provider)` and `handle(response, provider)`. Worker agents have no access to it, because knowing what others proposed and rated would bias their own judgement.
 
+### Keeping a board
+
+`Board()` lives in memory. `Board.open("swarm.db")` keeps the board in a SQLite file instead: every change is saved as it happens, and opening the file again restores the board, including open decisions and dances. Call `board.close()` when done. Only one process can hold the file at a time; agents in other processes reach the board through that process, for example the MCP server.
+
 ## Works With
 - **Model APIs**: OpenAI Chat Completions, OpenAI Responses API, Anthropic Claude, Google Gemini, Amazon Bedrock, and every OpenAI-compatible endpoint.
 - **Agent frameworks**: LangGraph, OpenAI Agents SDK, Google ADK, LangChain (via plain Python functions).
@@ -251,10 +265,10 @@ Every change to the board is recorded: who posted, claimed, completed, proposed,
 - Auditing what a swarm did without exposing workers to each other’s reasoning.
 
 ## FAQ
-**Is Hiveboard a replacement for LangGraph or CrewAI?**  
-No. Hiveboard is a coordination layer, not a full agent framework. It can be used inside LangGraph, the OpenAI Agents SDK, or alongside CrewAI/AutoGen.
+**Is Quorbee a replacement for LangGraph or CrewAI?**  
+No. Quorbee is a coordination layer, not a full agent framework. It can be used inside LangGraph, the OpenAI Agents SDK, or alongside CrewAI/AutoGen.
 
-**Does Hiveboard require a central orchestrator?**  
+**Does Quorbee require a central orchestrator?**  
 No. Decisions emerge through quorum sensing on a shared board. There is no central controller.
 
 **Which models has it been tested with?**  
@@ -272,7 +286,8 @@ No. Quorum, scout count, and quality thresholds are set by the human operator.
 | `accept_quality` | 0.5 | minimum rating (0..1) to dance for an option. Models rate generously, so set this relative to your model: for Qwen2.5-7B, 0.9 separated right from wrong far better than 0.6 |
 | `follow_half` | 8.0 | dance activity at which an agent is equally likely to follow or explore; higher values mean more independent exploration |
 | `attrition` | 0.01 | how fast dances fade, per time unit of the board's clock |
-| `growth_rate`, `learn_rate`, `forget_rate`, ... | | task urgency and specialisation, see `hiveboard/board.py` |
+| `claim_timeout` | None | time after which a task held by an agent that stopped answering goes back on the board (None = never) |
+| `growth_rate`, `learn_rate`, `forget_rate`, ... | | task urgency and specialisation, see `quorbee/board.py` |
 
 `quorum` and `scouts` can also be set per decision in `post_task`.
 
@@ -284,7 +299,7 @@ python sim/coordination_sim.py                 # small swarms, all mechanisms
 python sim/scale_sim.py 100 1000               # large swarms acting in parallel
 ```
 
-The calibration experiment with a real model runs on Kaggle; see [experiments/calibration](experiments/calibration).
+The calibration experiment with a real model runs on Kaggle; see [experiments/calibration](experiments/calibration). The end-to-end test, in which a real model's agents use the tools on their own, runs there too; see [experiments/swarm](experiments/swarm).
 
 ## References
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from hiveboard import Config, NestSiteDecision  # noqa: E402
+from quorbee import Config, NestSiteDecision  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -102,7 +102,7 @@ class _Clock:
 
 
 def bees(w, rng, q, sigma, s, **override):
-    """Honeybee nest-site selection, using hiveboard's NestSiteDecision unchanged."""
+    """Honeybee nest-site selection, using quorbee's NestSiteDecision unchanged."""
     clock = _Clock()
     nest = NestSiteDecision(Config(**{**BEES, **override}), clock, rng)
     calls, first = 0, None

@@ -1,4 +1,4 @@
-"""hiveboard: insect-inspired coordination for LLM agent swarms."""
+"""quorbee: insect-inspired coordination for LLM agent swarms."""
 
 from .board import Board, BoardError, Config, Task
 from .nest import NestSiteDecision, Site
@@ -31,4 +31,4 @@ __all__ = [
     "anthropic_tools",
     "gemini_tools",
 ]
-__version__ = "0.7.0"
+__version__ = "0.8.0"

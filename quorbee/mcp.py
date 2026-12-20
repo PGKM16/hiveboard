@@ -3,8 +3,8 @@
 Any MCP client (Claude Code, Codex, Cursor, Gemini CLI, VS Code, the OpenAI Agents SDK, ...)
 can join a swarm without integration code. Run it:
 
-    python -m hiveboard.mcp --port 8765
-    (or: hiveboard-mcp --port 8765)
+    python -m quorbee.mcp --port 8765
+    (or: quorbee-mcp --port 8765)
 
 and point each agent at its own address:
 
@@ -17,9 +17,18 @@ The reviewer endpoint needs the audit token printed at start-up, sent as
 rated what, and seeing that would bias their own judgement. With --token, worker endpoints
 need a token as well, so only agents you set up can join.
 
+The board is kept in a file (quorbee.db by default, --board to choose, --memory for
+none), so a restarted server carries on where it stopped. Tasks held by an agent that
+stops answering go back on the board after --claim-timeout seconds (30 minutes by default).
+
 The transport is MCP's Streamable HTTP. The server is stateless: every POST carries one
 JSON-RPC message (or a batch) and gets a JSON reply, so it needs no sessions and no
 event streams. Swarm settings (quorum, scouts, ...) are fixed by whoever starts the server.
+
+Clients that only start local servers as a subprocess (such as Claude Desktop) use the bridge,
+which passes MCP messages between its stdin/stdout and the server:
+
+    quorbee-mcp bridge http://127.0.0.1:8765/mcp/<agent_id>
 """
 
 from __future__ import annotations
@@ -27,15 +36,19 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import os
 import re
 import secrets
 import sys
 import threading
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 from urllib.parse import parse_qs, urlsplit
 
 from .board import Board, Config
+from .store import StoreError
 from .tools import AgentTools, AuditorTools, _ToolSet
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")  # newest first
@@ -89,7 +102,7 @@ def _method(tools: _ToolSet, instructions: str, method: str, params: dict) -> di
         return {
             "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "hiveboard", "version": _version()},
+            "serverInfo": {"name": "quorbee", "version": _version()},
             "instructions": instructions,
         }
     if method == "ping" or method.startswith("notifications/"):
@@ -247,28 +260,106 @@ class MCPServer:
         return Handler
 
 
+def bridge(url: str, token: Optional[str] = None, stdin: Optional[BinaryIO] = None, stdout: Optional[BinaryIO] = None) -> None:
+    """Pass MCP messages between stdio (one JSON message per line) and the server at `url`."""
+    stdin = stdin or sys.stdin.buffer
+    stdout = stdout or sys.stdout.buffer
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    local = (urlsplit(url).hostname or "") in {"localhost", "127.0.0.1", "::1"}
+    opener = urllib.request.build_opener(*([urllib.request.ProxyHandler({})] if local else []))
+
+    def reply(message: Any, error: str) -> None:
+        if isinstance(message, dict) and "id" in message and "method" in message:  # requests need an answer
+            out = {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32000, "message": error}}
+            stdout.write(json.dumps(out).encode() + b"\n")
+            stdout.flush()
+
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            message = None
+        try:
+            with opener.open(urllib.request.Request(url, data=line, headers=headers, method="POST"), timeout=600) as r:
+                body = r.read()
+        except urllib.error.HTTPError as e:
+            body = e.read()
+            if not body.startswith(b"{\"jsonrpc\""):  # an HTTP-level refusal (token, address), not an MCP answer
+                reply(message, f"quorbee server answered HTTP {e.code}: {body.decode(errors='replace')[:200]}")
+                continue
+        except (urllib.error.URLError, OSError) as e:
+            reply(message, f"cannot reach the quorbee server at {url}: {e}")
+            continue
+        if body:
+            stdout.write(body.strip() + b"\n")
+            stdout.flush()
+
+
+def bridge_main(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog="quorbee-mcp bridge",
+        description="Connect a stdio-only MCP client (such as Claude Desktop) to a running quorbee MCP server.",
+    )
+    parser.add_argument("url", help="the agent's address, e.g. http://127.0.0.1:8765/mcp/desktop-1")
+    parser.add_argument("--token", help="bearer token, if the server needs one (default: $QUORBEE_TOKEN)")
+    args = parser.parse_args(argv)
+    try:
+        bridge(args.url, args.token or os.environ.get("QUORBEE_TOKEN"))
+    except KeyboardInterrupt:
+        pass
+
+
 def main(argv: Optional[list[str]] = None) -> None:
-    parser = argparse.ArgumentParser(prog="hiveboard-mcp", description="Serve one shared hiveboard to MCP clients.")
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["bridge"]:
+        return bridge_main(argv[1:])
+    parser = argparse.ArgumentParser(
+        prog="quorbee-mcp",
+        description="Serve one shared quorbee to MCP clients. 'quorbee-mcp bridge URL' connects stdio-only clients.",
+    )
     parser.add_argument("--host", default="127.0.0.1", help="interface to listen on (default: this machine only)")
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--board", default="quorbee.db", help="file that keeps the board (default: quorbee.db)")
+    parser.add_argument("--memory", action="store_true", help="keep the board in memory only; it is lost on exit")
     parser.add_argument("--token", help="require this bearer token on worker endpoints")
     parser.add_argument("--audit-token", help="bearer token for /audit (default: a random one, printed at start-up)")
     parser.add_argument("--allow-origin", action="append", default=[], help="extra browser origin to accept")
     parser.add_argument("--quorum", type=float, help=f"default {Config.quorum}; between 0 and 1 = share of scouts")
     parser.add_argument("--scouts", type=int, help="agents that may take part in a decision (default: all)")
     parser.add_argument("--accept-quality", type=float, help=f"minimum rating to dance (default {Config.accept_quality})")
+    parser.add_argument(
+        "--claim-timeout", type=float, default=1800,
+        help="seconds after which a task held by a silent agent goes back on the board (default 1800; 0 = never)",
+    )
     args = parser.parse_args(argv)
 
     settings = {"quorum": args.quorum, "scouts": args.scouts, "accept_quality": args.accept_quality}
-    board = Board(Config(**{k: v for k, v in settings.items() if v is not None}))
+    config = Config(**{k: v for k, v in settings.items() if v is not None}, claim_timeout=args.claim_timeout or None)
+    if args.memory:
+        board = Board(config)
+    else:
+        try:
+            board = Board.open(args.board, config)
+        except StoreError as e:
+            parser.exit(1, f"quorbee-mcp: {e}\n")
     server = MCPServer(board, args.host, args.port, args.token, args.audit_token, tuple(args.allow_origin))
-    print(f"hiveboard MCP server on {server.url}", file=sys.stderr)
+    print(f"quorbee MCP server on {server.url}", file=sys.stderr)
+    where = "in memory only (lost on exit)" if args.memory else f"kept in {os.path.abspath(args.board)}"
+    print(f"  board:    {where}, {len(board.snapshot())} tasks", file=sys.stderr)
     print(f"  workers:  {server.url}/mcp/<agent_id>", file=sys.stderr)
     print(f"  reviewer: {server.url}/audit  (Authorization: Bearer {server.audit_token})", file=sys.stderr)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        server.shutdown()
+        pass
+    finally:
+        server.httpd.server_close()
+        board.close()
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from coordination_sim import BASE, BEES, CONTESTED, World, _discover, _perceive, _qualities  # noqa: E402
-from hiveboard import Config, NestSiteDecision  # noqa: E402
+from quorbee import Config, NestSiteDecision  # noqa: E402
 
 SIGMA, S = 0.107, 0.2  # measured: Qwen2.5-7B-Instruct, MATH levels 4-5 (calibration run)
 MAX_ROUNDS = 30

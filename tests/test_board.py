@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from hiveboard import (
+from quorbee import (
     AUDITOR_TOOL_SPECS,
     AgentTools,
     AuditorTools,
