@@ -1,6 +1,6 @@
 # Findings
 
-What we tested, what we found, and how it shaped quorbee. These are early results from simulations and one calibrated model, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
+What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and one live run with real agents, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
 
 ## The question
 
@@ -86,9 +86,28 @@ This also shaped one design rule: **agents never see how many others support an 
 
 quorbee implements both as per-decision settings (`scouts`, and `quorum` as a share of the scouts). The scaling simulation uses the library's own implementation of them.
 
+## 5. Real agents using the tools on their own: a 7B model fell short of a vote
+
+`experiments/swarm/` lets real model agents work through the tools themselves, in a plain tool loop, and compares them with a majority vote of the same model. Run on Kaggle with Qwen2.5-7B-Instruct, 50 MATH problems (levels 4–5), one swarm of 5 agents per problem, quorum 3, `accept_quality` 0.9.
+
+| | correct | model calls | generated tokens | prompt tokens (per problem) |
+|---|---|---|---|---|
+| swarm of 5 (undecided swarms counted by their leading option) | 36 % | 44 | 3,322 | 81,474 |
+| swarm, decided problems only (35 of 50) | 43 % | | | |
+| majority vote of 5 | **70 %** | 5 | 3,427 | 571 |
+| single agent | 62 % | 1 | 685 | |
+
+The swarm never got a problem right that the vote got wrong. The decision mechanism did what it is built to do: in 31 of 35 decided swarms the winner was the most common proposal. The loss happened earlier:
+
+* **With tools, the model stopped reasoning.** Only 25 % of the 240 proposals were right, against 62 % of the same model's answers without tools. Explore turns had a median of about 80 tokens, against 685 without tools, and 219 of 346 submissions came with no reply text at all: the model put a short "solution" straight into the tool call.
+* **Typed-in self-ratings carried almost no signal.** 221 of 285 ratings were exactly 1.0. They separated right from wrong at AUC 0.62 when proposing and 0.61 when checking, against 0.81 in calibration, where scores were read from digit probabilities rather than typed into a tool argument. Agents inspected only 0.9 proposals per problem.
+* **Smaller faults:** 9.3 % of tool calls returned an error (mostly calling a tool the task did not ask for, or invalid JSON from LaTeX backslashes), and in 10 % of swarms the same answer was filed under different keys (e.g. `450/7` and `\frac{450}{7}`).
+
+In response, the explore and inspect instructions now ask agents to write out their full working in the reply before calling a tool, and the `content` field is described as the complete solution including the working. Whether that closes the gap is to be measured by a rerun; the result of this section is from the previous wording. The run says nothing yet about stronger models, which are next.
+
 ## Limits
 
-* One model (Qwen2.5-7B-Instruct), one task type (maths). Stronger models and other tasks may judge better or worse and be more or less sycophantic.
+* One model (Qwen2.5-7B-Instruct), one task type (maths). The only live run with agents using the tools on their own (section 5) did worse than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
 * In the simulations, better options are found more often, and sycophancy is modelled as a pull toward approval. The scrutiny effect of negative cues (section 3) is not modelled.
 * Free discussion is simulated as agents updating toward a mix of their own judgement and popularity. Real debates between LLMs are richer.
 * Division of labour by response thresholds is implemented but not yet tested.

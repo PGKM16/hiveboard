@@ -59,9 +59,9 @@ WORKER_INSTRUCTIONS = (
     "You are one agent in a swarm that shares a task board; the other agents are not reachable directly. "
     "Call claim_next to get the most pressing task for you. Its 'kind' says what to do: "
     "'work' -> do it, then complete_task with your result; "
-    "'explore' -> find your own solution, then submit_candidate with a short canonical key for its outcome "
-    "and an honest quality from 0 to 1; "
-    "'inspect' -> check the given proposal yourself, then assess_candidate. "
+    "'explore' -> work out your own solution in full in your reply, then submit_candidate with the complete "
+    "solution, a short canonical key for its outcome and an honest quality from 0 to 1; "
+    "'inspect' -> check the given proposal step by step in your reply, then assess_candidate. "
     "Post subtasks you discover with post_task. When claim_next returns no task, nothing needs you right now."
 )
 AUDITOR_INSTRUCTIONS = (

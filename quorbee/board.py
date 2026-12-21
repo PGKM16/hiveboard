@@ -459,14 +459,18 @@ class Board:
         if action["action"] == "explore":
             view["kind"] = "explore"
             view["instructions"] = (
-                "Work out your own solution. Then call submit_candidate with your solution, a short "
-                "canonical key for its outcome (e.g. the final answer) so identical outcomes are "
-                "recognised, and your honest quality estimate from 0 to 1."
+                "Solve this yourself first: write out your full step-by-step working in your reply, "
+                "as you would without any tools. Only when you have finished, call submit_candidate "
+                "with your complete solution, a short canonical key for its outcome (e.g. the final "
+                "answer) so identical outcomes are recognised, and your honest quality estimate from "
+                "0 (certainly wrong) to 1 (certainly right)."
             )
         else:
             view.update(kind="inspect", key=action["key"], candidate=action["content"])
             view["instructions"] = (
-                "Check this proposal yourself, step by step. Then call assess_candidate with its key "
-                "and your honest quality rating from 0 (certainly wrong) to 1 (certainly right)."
+                "Check this proposal yourself: work through it step by step in your reply and look "
+                "for errors before you decide. Only when you have finished, call assess_candidate "
+                "with its key and your honest quality rating from 0 (certainly wrong) to 1 "
+                "(certainly right)."
             )
         return view
