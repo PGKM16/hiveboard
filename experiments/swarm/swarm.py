@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import statistics
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -446,7 +447,8 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
     calls = prompt = completion = tool_calls = 0
     errors: Counter = Counter()
     quality = {"proposed": ([], []), "assessed": ([], [])}  # (right, wrong)
-    first_correct = proposals_n = inspections_n = retired = 0
+    first_correct = proposals_n = proposals_correct = inspections_n = retired = 0
+    reply_chars = []  # reply text written alongside each submit_candidate call
     for rec, gold in zip(records, golds):
         d = rec["decision"]
         if d["status"] == "done":
@@ -461,11 +463,15 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         proposals_n += len(proposals)
         inspections_n += sum(e["action"] == "assessed" for e in rec["history"])
         first_correct += bool(proposals) and same(proposals[0]["key"], gold)
+        proposals_correct += sum(bool(e.get("key")) and same(e["key"], gold) for e in proposals)
         for e in rec["history"]:
             if e["action"] in quality and e.get("key") is not None:
                 quality[e["action"]][0 if same(e["key"], gold) else 1].append(e["quality"])
         for a in rec["agents"]:
             retired += a.get("retired", False)
+            for m in a.get("messages", []):
+                if m["role"] == "assistant" and any(c["function"]["name"] == "submit_candidate" for c in m.get("tool_calls") or []):
+                    reply_chars.append(len((m.get("content") or "").strip()))
             calls += a["turns"]
             prompt += a["prompt_tokens"]
             completion += a["completion_tokens"]
@@ -490,9 +496,12 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         f"{f'majority vote of {k}':34}{pct(vote_correct):>10.1f}{k:>13.1f}{vote_completion / n:>15.0f}{vote_prompt / n:>12.0f}",
         f"{'single agent':34}{pct(single_correct):>10.1f}{1:>13.1f}{vote_completion / n / max(k, 1):>15.0f}",
         f"{'first proposal in the swarm':34}{pct(first_correct):>10.1f}",
+        f"{'all proposals (own solutions)':34}{100 * proposals_correct / max(proposals_n, 1):>10.1f}",
         "",
         f"decided: {pct(decided):.0f} % of swarms within {settings.max_rounds} rounds",
         f"per problem: {proposals_n / max(n, 1):.1f} own solutions proposed, {inspections_n / max(n, 1):.1f} proposals inspected",
+        f"submissions with no working in the reply: {sum(c == 0 for c in reply_chars)} of {len(reply_chars)}; "
+        f"median reply {statistics.median(reply_chars) if reply_chars else 0:.0f} characters",
         f"agents retired because their conversation no longer fit on the GPU: {retired}",
         f"tool calls: {tool_calls}, of which {sum(errors.values())} returned an error ({100 * sum(errors.values()) / max(tool_calls, 1):.1f} %)",
         *[f"    {c:>4} x {e}" for e, c in errors.most_common(6)],
@@ -509,7 +518,8 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         "swarm_calls": calls / n if n else 0, "swarm_completion_tokens": completion / n if n else 0,
         "vote_completion_tokens": vote_completion / n if n else 0, "tool_error_pct": 100 * sum(errors.values()) / max(tool_calls, 1),
         "fragmented_pct": pct(fragmented), "auc_proposed": auc_p, "auc_assessed": auc_a,
-        "proposals": proposals_n / max(n, 1), "inspections": inspections_n / max(n, 1), "retired_agents": retired,
+        "proposals": proposals_n / max(n, 1), "proposals_correct_pct": 100 * proposals_correct / max(proposals_n, 1),
+        "empty_reply_submissions": sum(c == 0 for c in reply_chars), "submissions": len(reply_chars), "inspections": inspections_n / max(n, 1), "retired_agents": retired,
     }
     return "\n".join(lines), summary
 

@@ -30,6 +30,15 @@ pip install nbformat
 python experiments/swarm/build_notebook.py
 ```
 
+## Results so far
+
+| Run | Instructions | Swarm correct | Proposals correct | Vote of 5 | Single agent |
+|---|---|---|---|---|---|
+| 1 (Qwen2.5-7B, 50 problems) | "work out your solution, then call submit_candidate" | 36 % | 25 % | 70 % | 62 % |
+| 2 (rerun, same problems and seed) | full working in the reply first, then the tool call | pending | pending | | |
+
+Run 1 is analysed in [docs/findings.md](../../docs/findings.md), section 5. The rerun changes only the library's instruction text; settings, problems and seed are the same, so its numbers compare directly. Look first at "proposals correct": it measures whether agents now reason before they submit.
+
 ## Settings
 
 The swarm settings follow the simulation and calibration: quorum 3, `follow_half` 8, `accept_quality` 0.9 for Qwen2.5-7B. Dances fade by 0.05 per round; an agent acts about every five rounds, which matches the 0.25 per agent cycle calibrated in `sim/coordination_sim.py`.

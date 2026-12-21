@@ -32,8 +32,9 @@ TOOL_SPECS: list[dict] = [
         "name": "claim_next",
         "description": "Take the most pressing open task for you from the shared board. "
         "Returns {'task': null} when nothing needs you right now. The task's 'kind' says what to do: "
-        "'work' -> do it, then complete_task; 'explore' -> find your own solution, then submit_candidate; "
-        "'inspect' -> check the proposal, then assess_candidate.",
+        "'work' -> do it, then complete_task; 'explore' -> work out your own solution in full in your reply, "
+        "then submit_candidate; 'inspect' -> check the proposal step by step in your reply, then "
+        "assess_candidate.",
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
     {
@@ -85,7 +86,7 @@ TOOL_SPECS: list[dict] = [
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
-                "content": {"type": "string"},
+                "content": {"type": "string", "description": "your complete solution, including the working"},
                 "key": {"type": ["string", "null"]},
                 "quality": {"type": "number", "minimum": 0, "maximum": 1},
             },
