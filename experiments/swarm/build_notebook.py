@@ -111,7 +111,9 @@ NAME = API_MODEL if BASE_URL else MODEL
 
 def bill():
     if BASE_URL:
-        print(f"so far: ${chat.spent:.2f} of ${MAX_COST:.2f}, {chat.calls} calls, {chat.cut_off} cut off at MAX_TOKENS, {chat.failed} failed")
+        print(f"so far: ${chat.spent:.2f} of ${MAX_COST:.2f}, {chat.calls} calls, {chat.cut_off} cut off at MAX_TOKENS, {chat.empty} without an answer, {chat.failed} failed")
+        if chat.failed:
+            print("last error:", chat.last_error)
 """)
 
 md("## Data")
@@ -158,7 +160,8 @@ print(f"votes done in {(time.time() - t0) / 60:.1f} min")
 bill()
 right = [same(v["answers"][i], g) for v, g in zip(votes, golds) for i in range(AGENTS)]
 share = sum(right) / len(right)
-print(f"single solutions right: {100 * share:.0f} % of {len(right)}; {sum(v['failed'] for v in votes)} calls failed")
+print(f"single solutions right: {100 * share:.0f} % of {len(right)}; {sum(v['failed'] for v in votes)} calls failed, {sum(v['asked_again'] for v in votes)} asked again, "
+      f"{sum(a is None for v in votes for a in v['answers'])} without a final answer (counted as wrong)")
 if share > 0.85:
     print("These problems are too easy for this model to show a difference. Consider a smaller model or harder problems.")
 """)
