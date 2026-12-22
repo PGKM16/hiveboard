@@ -332,7 +332,7 @@ class ScriptedChat:
             )
         right = task["key"] == self.answers[task["description"]][0]
         quality = round(self.rng.uniform(0.9, 1.0) if right else self.rng.uniform(0.3, 0.95), 2)
-        return "Checked.\n" + call("assess_candidate", task_id=task["task_id"], key=task["key"], quality=quality)
+        return "Checked.\n" + call("assess_candidate", task_id=task["task_id"], quality=quality)
 
     def _pick(self, problem: str) -> str:
         options = self.answers[problem]
@@ -351,6 +351,11 @@ class ScriptedChat:
 # ---------------------------------------------------------------- the swarm
 
 
+def math_key(proposal: dict) -> str:
+    """The board's option_key: mathematically equal answers are one option, as in the vote's count."""
+    return next((k for k in proposal["known"] if same(proposal["key"], k)), proposal["key"])
+
+
 def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0, log=print, checkpoint=None) -> list:
     """Run one swarm per problem, all in parallel; return one record per problem."""
     s = settings
@@ -358,7 +363,7 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
     boards, tasks, agents = [], [], []
     config = Config(quorum=s.quorum, accept_quality=s.accept_quality, follow_half=s.follow_half, attrition=s.attrition)
     for p, problem in enumerate(problems):
-        board = Board(config, clock=clock, rng=random.Random(seed * 100_003 + p))
+        board = Board(config, clock=clock, rng=random.Random(seed * 100_003 + p), option_key=math_key)
         boards.append(board)
         tasks.append(board.post_task("math", problem, priority=s.priority, decision=True))
         for a in range(s.agents):
@@ -489,6 +494,16 @@ def _majority(answers: list) -> Optional[str]:
     return max(clusters, key=len)[0] if clusters else None
 
 
+def _early_vote(answers: list, quorum: float) -> tuple[Optional[str], int]:
+    """A vote that asks one agent after the other and stops once `quorum` answers agree, as a
+    swarm does: the fair comparison for cost. Returns the answer and the solutions used."""
+    for used in range(1, len(answers) + 1):
+        seen = [a for a in answers[:used] if a is not None]
+        if any(sum(same(b, a) for b in seen) >= quorum for a in seen):
+            return _majority(seen), used
+    return _majority(answers), len(answers)
+
+
 def _auc(right: list, wrong: list) -> Optional[float]:
     if not right or not wrong:
         return None
@@ -540,6 +555,9 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
     vote_completion = sum(v["completion_tokens"] for v in votes)
     vote_prompt = sum(v["prompt_tokens"] for v in votes)
     k = len(votes[0]["answers"]) if votes else 0
+    early = [_early_vote(v["answers"], settings.quorum) for v in votes]
+    early_correct = sum(bool(a) and same(a, g) for (a, _), g in zip(early, golds))
+    early_calls = sum(used for _, used in early) / max(n, 1)
     pct = lambda x: 100 * x / n if n else 0.0
     auc_p = _auc(*quality["proposed"])
     auc_a = _auc(*quality["assessed"])
@@ -552,6 +570,7 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         f"{'swarm decision (decided only)':34}{100 * correct / max(decided, 1):>10.1f}",
         f"{'swarm, undecided -> leading option':34}{pct(fallback_correct):>10.1f}{calls / n:>13.1f}{completion / n:>15.0f}{prompt / n:>12.0f}",
         f"{f'majority vote of {k}':34}{pct(vote_correct):>10.1f}{k:>13.1f}{vote_completion / n:>15.0f}{vote_prompt / n:>12.0f}",
+        f"{f'vote that stops at {settings.quorum} equal':34}{pct(early_correct):>10.1f}{early_calls:>13.1f}{vote_completion / n / max(k, 1) * early_calls:>15.0f}",
         f"{'single agent':34}{pct(single_correct):>10.1f}{1:>13.1f}{vote_completion / n / max(k, 1):>15.0f}",
         f"{'first proposal in the swarm':34}{pct(first_correct):>10.1f}",
         f"{'all proposals (own solutions)':34}{100 * proposals_correct / max(proposals_n, 1):>10.1f}",
@@ -573,7 +592,7 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
     ]
     summary = {
         "problems": n, "decided_pct": pct(decided), "correct_decided_pct": 100 * correct / max(decided, 1),
-        "swarm_correct_pct": pct(fallback_correct), "vote_correct_pct": pct(vote_correct), "single_correct_pct": pct(single_correct),
+        "swarm_correct_pct": pct(fallback_correct), "vote_correct_pct": pct(vote_correct), "early_vote_correct_pct": pct(early_correct), "early_vote_calls": early_calls, "single_correct_pct": pct(single_correct),
         "swarm_calls": calls / n if n else 0, "swarm_completion_tokens": completion / n if n else 0,
         "vote_completion_tokens": vote_completion / n if n else 0, "tool_error_pct": 100 * sum(errors.values()) / max(tool_calls, 1),
         "fragmented_pct": pct(fragmented), "auc_proposed": auc_p, "auc_assessed": auc_a,

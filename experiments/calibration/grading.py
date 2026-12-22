@@ -30,6 +30,8 @@ def normalize(s):
     ]:
         s = s.replace(a, b)
     s = s.replace(" ", "").rstrip(".")
+    s = re.sub(r"√(?:\((\w+)\)|(\d+|[a-z]))", lambda m: "\\sqrt{%s}" % (m[1] or m[2]), s)
+    s = re.sub(r"\\sqrt(\d)(?!\d)", r"\\sqrt{\1}", s)
     if re.fullmatch(r"-?\d{1,3}(,\d{3})+", s):
         s = s.replace(",", "")
     if re.fullmatch(r"-?\d+\.0+", s):

@@ -1,6 +1,6 @@
 # Findings
 
-What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and two live runs of one small model, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
+What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and three small live runs, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
 
 ## The question
 
@@ -135,9 +135,29 @@ More swarms decide because agents no longer use up their turn limit idling. The 
 
 We stop here with this model: tuning further would fit the library to a small, dated model.
 
+## 6. A strong model uses the tools well, but the test was too easy
+
+A trial run with DeepSeek V4.1 Flash through OpenRouter: 10 problems from HMMT February 2026 and AIME 2026, swarms of 5, quorum 3, `accept_quality` 0.5, at most 32,000 tokens per call.
+
+| | swarm | vote of 5 |
+|---|---|---|
+| correct (undecided swarm counted by its leading option) | 9 of 10 | 10 of 10 |
+| cost per problem | $0.128 | $0.058 |
+| cost per problem, without the one undecided problem | $0.028 | $0.042 |
+
+* **Tool use works with a strong model.** 9 of 10 swarms decided, all correctly; six of them after 3 or 4 model calls. 3 of 36 tool calls failed, all for the same reason (below). No turns were idle.
+* **It says nothing about quality.** All 40 vote answers the model finished were right. Its failures were answers cut off at the token limit, on 3 problems. Harder problems or a weaker model are needed.
+* **The lower cost is not specific to the bees.** A swarm saves by stopping once three agents agree. A vote that stops at three equal answers would have used 3.6 solutions instead of 5, and was as accurate as the full vote in all three live runs. The notebook now reports it.
+* **One hopeless task used 80 % of the swarm's money.** The model rarely finished it, and the agents kept trying for 79 calls. A limit per decision is up to whoever runs the swarm; quorbee has none.
+
+Two faults in quorbee showed up and are fixed:
+
+* **The same answer under different keys.** One swarm filed `8\sqrt6`, `8√6` and `8\sqrt{6}` as three options and needed 8 calls and 19 rounds. The board now takes an `option_key` function that decides when two proposals are the same option.
+* **Inspectors had to repeat the key.** All 3 tool errors were doubled backslashes in it. The board knows which option it handed out, so `assess_candidate` no longer asks.
+
 ## Limits
 
-* One model (Qwen2.5-7B-Instruct), one task type (maths). In both live runs with agents using the tools on their own (section 5), the swarm did worse than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
+* Mostly one model (Qwen2.5-7B-Instruct), one task type (maths). In both live runs with agents using the tools on their own (section 5), the swarm did worse than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
 * In the simulations, better options are found more often, and sycophancy is modelled as a pull toward approval. The scrutiny effect of negative cues (section 3) is not modelled.
 * Free discussion is simulated as agents updating toward a mix of their own judgement and popularity. Real debates between LLMs are richer.
 * Division of labour by response thresholds is implemented but not yet tested.
