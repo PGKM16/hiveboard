@@ -124,6 +124,15 @@ The last two rows were computed afterwards by reading the answers out of the rej
 * **Even without the losses, the vote would probably have won.** A plain majority of each swarm's first answers, lost ones included, is right on 28 of 50 problems (56 %).
 * **Most turns were idle.** Agents asking for work when there was none, or replying without calling a tool, made up 66 % of all turns in the first run and 72 % in the rerun. This is the largest part of the swarm's overhead and does not depend on the model's skill.
 
+**Idle turns removed.** The harness now looks for tasks in plain code and calls the model only when an agent has one, each task in a new conversation. With the scripted stand-in model (20 seeds of 50 problems), per problem:
+
+| | swarms that decide | model calls | prompt tokens | proposals and inspections |
+|---|---|---|---|---|
+| model looks for work itself | 83 % | 39.0 | 16,752 | 7.2 |
+| plain code looks for work | 99 % | 8.3 | 1,816 | 7.6 |
+
+More swarms decide because agents no longer use up their turn limit idling. The scripted model only imitates how agents use the tools, so this measures overhead, not quality; the saving with a real model is not yet measured.
+
 We stop here with this model: tuning further would fit the library to a small, dated model.
 
 ## Limits

@@ -32,6 +32,7 @@ The promise: agents of similar skill reach **one shared approach** reliably and 
 | `scouts` and quorum as a share of scouts | With 1000 agents, a fixed quorum of 3 wasted the swarm's size; a growing quorum beat a vote on similar options (77 % vs 53 %), and scouts cut cost to a tenth to a third |
 | `follow_half` default 8 | Best in small swarms with the measured values |
 | Badly escaped JSON arguments accepted, nothing else repaired | Raw line breaks and stray backslashes in long answers cost a live run most of its proposals; replayed, 192 of 204 lost first answers are read. Valid JSON is never touched, cut-off calls stay errors |
+| Agents look for tasks in plain code, not through the model (`has_task`, README recipe) | Idle turns were 66–72 % of all turns in the live runs. In the scripted swarm (1000 problems), 39 → 8 model calls and about 90 % fewer prompt tokens per decision, for the same number of useful actions. The simulations always assumed resting agents cost nothing |
 | Scores read from digit probabilities | Calibration must not depend on a model following an output format |
 
 Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 0.11 (blind-check AUC 0.81) and sycophancy s ≈ 0.2. Models rate generously, so `accept_quality` must be set relative to the model (0.9 worked for this one; 0.6 accepted two thirds of wrong solutions).
@@ -50,7 +51,7 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 | `sim/coordination_sim.py` | small swarms, all mechanisms compared |
 | `sim/scale_sim.py` | 100 and 1000 agents acting in parallel; uses the library's own `scouts` and `quorum` |
 | `experiments/calibration/` | Kaggle notebook measuring judgement and sycophancy of a real model |
-| `experiments/swarm/` | Kaggle notebook: swarms of real model agents using the tools on their own, against a majority vote |
+| `experiments/swarm/` | notebook: swarms of real model agents using the tools on their own, against a majority vote; through an API or on Kaggle GPUs |
 | `docs/findings.md` | results summary; update it when new evidence changes a decision |
 
 The simulations run the library's own decision code, so their results describe what the library does. Keep it that way: don't reimplement mechanisms inside `sim/`.
@@ -73,7 +74,7 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 Ordered by importance for real use with current frontier models:
 
 1. **Pluggable key and quality.** Let users pass a function that decides when two proposals count as the same option (e.g. "which tests pass" for code) and an assessor for quality (tests, linters, a build; an LLM rating as fallback). Without this, decisions only work for short, exact answers.
-2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. In `experiments/swarm/`, Qwen2.5-7B used the tools on its own on MATH and lost to a majority vote twice (`docs/findings.md`, section 5). Don't tune the library further to this model. Next: a much stronger model, on problems hard enough that a single agent often fails, and less overhead (about 70 % of turns were idle agents checking for work); then frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
+2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. In `experiments/swarm/`, Qwen2.5-7B used the tools on its own on MATH and lost to a majority vote twice (`docs/findings.md`, section 5). Don't tune the library further to this model. Next: a much stronger model, on problems hard enough that a single agent often fails: the notebook now runs through OpenRouter on 2026 competition problems (not yet run); then frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
 3. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
 4. **Calibrate more models and task types** with `experiments/calibration/`.
 

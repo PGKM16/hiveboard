@@ -209,6 +209,17 @@ class Board:
                 return self._view(task)
             return None
 
+    def has_task(self, agent_id: str) -> bool:
+        """True while the agent holds a task it has not reported on. For the code that runs an
+        agent: stop calling its model once this is False. A decision reached meanwhile frees
+        everyone still working on it."""
+        with self._lock:
+            self._expire(self._clock())
+            return any(
+                t.claimed_by == agent_id if t.status == "claimed" else t.status == "open" and agent_id in t.pending
+                for t in self._tasks.values()
+            )
+
     def complete_task(self, agent_id: str, task_id: str, success: bool, result: str = "") -> dict:
         """Finish a work task. Failure reopens it; both outcomes update thresholds."""
         with self._lock:

@@ -177,6 +177,33 @@ while True:
 ```
 </details>
 
+#### Run agents without idle calls
+
+The loops above let the model look for work itself. That is fine for a short job, but every look at the board is a paid model call that re-reads the conversation. Agents that wait for each other spend most of their calls this way (66–72 % of all turns in our live runs). For longer runs, look for tasks in plain code and call the model only when there is one:
+
+```python
+from quorbee import TOOL_SPECS, tool_schemas
+
+schemas = tool_schemas("openai", [s for s in TOOL_SPECS if s["name"] != "claim_next"])
+
+while board.get_decision(design)["status"] != "done":
+    task = tools.claim_next()["task"]           # plain code, costs nothing
+    if task is None:
+        time.sleep(5)
+        continue
+    messages = [{"role": "user", "content": json.dumps(task)}]   # a new conversation per task
+    for _ in range(10):
+        response = client.chat.completions.create(model=MODEL, messages=messages, tools=schemas)
+        messages.append(response.choices[0].message)
+        messages += tools.handle(response, "openai") or [{"role": "user", "content": "Report your result when finished."}]
+        if not tools.has_task():                # reported, or the swarm has decided meanwhile
+            break
+    else:
+        tools.release_task(task["task_id"])     # not finished after 10 calls: hand it back
+```
+
+With a scripted model, this cut model calls per decision from 39 to 8 and prompt tokens by about 90 %, for the same number of proposals and inspections. It works the same way with every provider.
+
 Frameworks that wrap plain Python functions (LangChain, LangGraph, the OpenAI Agents SDK, Google ADK, ...) take `tools.functions()` directly. To run a single call yourself, use `tools.call(name, arguments)`; arguments may be a dict or a JSON string. If a JSON string is not valid because of raw line breaks or unescaped backslashes (common when models pass code, paths or formulas), those are accepted; a call that is cut off or malformed in any other way returns an error.
 
 These formats are checked against the current SDKs' own types (openai, anthropic, google-genai, botocore), not yet in live runs with every model.

@@ -225,6 +225,11 @@ class AgentTools(_ToolSet):
         self.agent_id = agent_id
         self.types = list(types) if types is not None else None
 
+    def has_task(self) -> bool:
+        """True while this agent holds a task it has not reported on. For the code that runs the
+        agent, not a tool for the model: see "Run agents without idle calls" in the README."""
+        return self.board.has_task(self.agent_id)
+
     def claim_next(self) -> dict:
         """Take the most pressing open task for you from the shared board."""
         return self._safe(lambda: {"task": self.board.claim_next(self.agent_id, self.types)})
