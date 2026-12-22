@@ -52,12 +52,12 @@ Agents never message each other. They only read and write a shared **board**.
 
 ## What we found
 
-Early results from simulations, one calibrated model and one live run ([full findings](docs/findings.md)):
+Early results from simulations, one calibrated model and two live runs ([full findings](docs/findings.md)):
 
 * **Reliable and cheap.** In simulation, the bee mechanism reached one shared approach in almost every run with the fewest turns, while free discussion often deadlocked or herded. In small swarms it picks about as well as a vote; its advantage is reliability and cost.
 * **Real models can judge their peers.** Qwen2.5-7B told right from wrong solutions in blind checks (AUC 0.81) and was only moderately swayed by being told what others think.
 * **Large swarms need the right settings.** With 1000 agents, a quorum that grows with the swarm clearly beat a vote when options were similar (77 % vs 53 % best choice), and letting only 10 % of agents scout cut costs to a tenth to a third. Free discussion reached a decision in only 13 % of runs, and never when options were similar.
-* **Not yet shown with real agents.** In the first live run, Qwen2.5-7B agents using the tools on their own got 36 % of hard maths problems right, against 70 % for a majority vote of the same model: with tools, the model skipped its reasoning and proposed mostly wrong answers. The instructions have been changed in response; a rerun and frontier models are next.
+* **Not yet shown with real agents.** In two live runs, swarms of Qwen2.5-7B agents using the tools on their own got 36 % and 30 % of hard maths problems right, against 70 % and 74 % for a majority vote of the same model. The model reasoned less with tools, and in the second run most answers were lost to broken tool calls, which quorbee now tolerates. Stronger models are next.
 
 ## Setup
 
@@ -177,7 +177,7 @@ while True:
 ```
 </details>
 
-Frameworks that wrap plain Python functions (LangChain, LangGraph, the OpenAI Agents SDK, Google ADK, ...) take `tools.functions()` directly. To run a single call yourself, use `tools.call(name, arguments)`; arguments may be a dict or a JSON string.
+Frameworks that wrap plain Python functions (LangChain, LangGraph, the OpenAI Agents SDK, Google ADK, ...) take `tools.functions()` directly. To run a single call yourself, use `tools.call(name, arguments)`; arguments may be a dict or a JSON string. If a JSON string is not valid because of raw line breaks or unescaped backslashes (common when models pass code, paths or formulas), those are accepted; a call that is cut off or malformed in any other way returns an error.
 
 These formats are checked against the current SDKs' own types (openai, anthropic, google-genai, botocore), not yet in live runs with every model.
 

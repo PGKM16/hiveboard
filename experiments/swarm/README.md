@@ -35,9 +35,9 @@ python experiments/swarm/build_notebook.py
 | Run | Instructions | Swarm correct | Proposals correct | Vote of 5 | Single agent |
 |---|---|---|---|---|---|
 | 1 (Qwen2.5-7B, 50 problems) | "work out your solution, then call submit_candidate" | 36 % | 25 % | 70 % | 62 % |
-| 2 (rerun, same problems and seed) | full working in the reply first, then the tool call | pending | pending | | |
+| 2 (rerun, same problems and settings) | full working first, then the tool call | 30 % | 49 % of the few that arrived; 44 % of all first answers | 74 % | 70 % |
 
-Run 1 is analysed in [docs/findings.md](../../docs/findings.md), section 5. The rerun changes only the library's instruction text; settings, problems and seed are the same, so its numbers compare directly. Look first at "proposals correct": it measures whether agents now reason before they submit.
+Both runs are analysed in [docs/findings.md](../../docs/findings.md), section 5. In run 2, 87 % of first answers never reached the board, because of broken JSON and a harness limit of 256 tokens on retries. Both are fixed, but not yet measured in a new run.
 
 ## Settings
 

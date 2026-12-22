@@ -22,6 +22,7 @@ instead of raising, so the model sees what went wrong and can correct itself.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable, Iterable, Optional, Union
 
 from . import providers
@@ -157,6 +158,29 @@ def gemini_tools(specs: Optional[list[dict]] = None) -> list[dict]:
     return tool_schemas("gemini", specs)
 
 
+# A backslash with the escape it starts. \b and \f are left out: nobody means a backspace or a form
+# feed, so in text that is already broken they are the start of a path or a formula.
+_ESCAPE = re.compile(r'\\(["\\/nrt]|u[0-9a-fA-F]{4})?')
+
+
+def parse_arguments(text: str) -> Any:
+    """Read a tool call's JSON arguments, tolerating text that was not escaped properly.
+
+    Valid JSON is read as it is. Only if that fails are raw line breaks inside strings accepted
+    and stray backslashes (code, formulas, file paths) taken literally. Anything else, such as
+    a call that was cut off, still raises json.JSONDecodeError: quorbee does not guess.
+    """
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        repaired = _ESCAPE.sub(lambda m: m.group() if m.group(1) else "\\\\", text)
+        try:
+            return json.loads(repaired, strict=False)
+        except json.JSONDecodeError:
+            pass
+        raise  # the original error, whose positions match what the model wrote
+
+
 class _ToolSet:
     """What worker and auditor tools share: schemas, dispatch by name, and model-response handling."""
 
@@ -174,7 +198,7 @@ class _ToolSet:
         if name not in {s["name"] for s in self.specs}:
             return {"error": f"unknown tool {name}"}
         try:
-            args: Any = json.loads(arguments) if isinstance(arguments, str) and arguments.strip() else (arguments or {})
+            args: Any = parse_arguments(arguments) if isinstance(arguments, str) and arguments.strip() else (arguments or {})
         except json.JSONDecodeError as e:
             return {"error": f"arguments are not valid JSON: {e}"}
         try:
