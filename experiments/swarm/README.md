@@ -1,25 +1,28 @@
 # End-to-end: a swarm of real model agents uses quorbee on its own
 
-The calibration experiment measured how well a model judges; the simulations showed which rules work. Both drove the agents through a harness. This experiment lets the model drive itself: each agent is a conversation with the model, which gets quorbee's tools and calls them on its own (next step 2 in [AGENTS.md](../../AGENTS.md)).
+The calibration experiment measured how well a model judges; the simulations showed which rules work. Here the model works on its own: agents get quorbee's tools and decide themselves what to answer and how to rate it (next step 2 in [AGENTS.md](../../AGENTS.md)).
 
 ## What it does
 
-1. Each of 50 MATH problems (levels 4–5, as in the calibration run) is a decision task on its own board, worked by a swarm of 5 agents. Agents start two rounds apart, as real agents rarely start at the same moment.
-2. Every agent gets quorbee's tools in the OpenAI format. Its tool calls run through `AgentTools.handle(response, "openai")`, as in any user's agent loop. The model writes its own answers, keys and quality ratings.
-3. An agent that ends its turn without calling a tool waits a few rounds, then is asked to check the board again, as an agent runner would. The board's clock counts rounds, so results don't depend on the hardware's speed.
+1. Each problem is a decision task on its own board, worked by a swarm of 5 agents. Agents start two rounds apart, as real agents rarely start at the same moment.
+2. The harness looks for tasks in plain code and calls the model only when an agent has one, each task in a new conversation (the README's "Run agents without idle calls"). Tool calls run through `AgentTools.handle(response, "openai")`, as in any user's agent loop. The model writes its own answers, keys and quality ratings.
+3. An agent that answers without calling a tool is reminded to report; after 4 calls its task is handed back. The board's clock counts rounds, so results don't depend on the model's speed.
 4. Baseline: a majority vote over 5 independent solutions per problem (answers grouped by mathematical equivalence), and a single agent.
-5. Reports how often swarms decide, how often they are right, their cost in calls and tokens, tool-call errors, whether self-reported quality separates right from wrong (AUC), and how often equivalent answers were filed under different keys.
+5. Reports how often swarms decide, how often they are right, their cost in dollars, calls and tokens, tool-call errors, whether self-reported quality separates right from wrong (AUC), and how often equivalent answers were filed under different keys.
 
-With Qwen2.5-7B-Instruct served locally, the model's raw output is parsed for `<tool_call>` tags into the OpenAI message format, as vLLM's `hermes` parser does. Set `BASE_URL` to use any OpenAI-compatible endpoint instead.
+The problems are the 63 final-answer problems of HMMT February 2026 and AIME 2026 (MathArena). Earlier runs used MATH levels 4–5, which strong models solve almost completely. Models trained after these contests may have seen them; that affects the swarm and the vote alike.
 
 ## Running it
 
-`swarm.ipynb` is self-contained (it embeds the library, the grading code and `swarm.py`). On Kaggle:
+`swarm.ipynb` is self-contained (it embeds the library, the grading code and `swarm.py`). It runs on Kaggle, Colab or any machine with Jupyter; no GPU is needed.
 
-* Accelerator **GPU T4 x2**, **Internet on**
-* `N_PROBLEMS = 10` first (about an hour), then the default 50 (roughly 4 to 6 hours)
-* the notebook first runs a dry run with a scripted stand-in model, so a broken harness shows up in seconds
-* `swarm.json` is saved after every round; `votes.json` and `summary.json` at the end
+* On Kaggle: **Internet on**, and your OpenRouter key under *Add-ons → Secrets* as `OPENROUTER_API_KEY`. Elsewhere, set it as an environment variable.
+* `API_MODEL`: any OpenRouter model with tool support. The notebook checks this and prints the price.
+* `N_PROBLEMS = 10` first, then `None` for all 63. `MAX_COST` stops new calls once that much is spent; calls already running still finish.
+* The vote runs first and shows whether the problems are hard enough for the model.
+* `votes.json`, `swarm.json` (saved after every round) and `summary.json` hold the results.
+
+`BASE_URL = None` runs a local model on Kaggle's GPUs (T4 x2) instead.
 
 Without a GPU, `python swarm.py --dry-run` (with `experiments/calibration` and the repository root on `PYTHONPATH`) runs the whole pipeline with the stand-in model. It checks the harness only; its numbers say nothing about any model.
 
@@ -41,7 +44,7 @@ Both runs are analysed in [docs/findings.md](../../docs/findings.md), section 5.
 
 ## Settings
 
-The swarm settings follow the simulation and calibration: quorum 3, `follow_half` 8, `accept_quality` 0.9 for Qwen2.5-7B. Dances fade by 0.05 per round; an agent acts about every five rounds, which matches the 0.25 per agent cycle calibrated in `sim/coordination_sim.py`.
+The swarm settings follow the simulation: quorum 3, `follow_half` 8. `accept_quality` is quorbee's default of 0.5 for API models, not calibrated for any of them; 0.9 was used for Qwen2.5-7B, which rates generously. Dances fade by 0.05 per round.
 
 ## Files
 

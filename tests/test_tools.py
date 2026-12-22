@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from quorbee import AgentTools, Board
+from quorbee import AgentTools, Board, Config
 from quorbee.tools import parse_arguments
 
 
@@ -52,3 +52,48 @@ def test_a_badly_escaped_call_reaches_the_board():
     answer = tools.call("submit_candidate", '{"task_id": "%s", "content": "first\nthen \\d+", "key": "k", "quality": 1}' % tid)
     assert answer["committed_to"] == "k"
     assert "error" in tools.call("submit_candidate", '{"task_id": "%s", "content": "cut' % tid)
+
+
+def _claim(tools):
+    while (task := tools.claim_next()["task"]) is None:
+        pass
+    return task
+
+
+def test_has_task_follows_work_tasks():
+    board = Board()
+    tid = board.post_task("code", "x", priority=10)
+    a, b = AgentTools(board, "a"), AgentTools(board, "b")
+    assert not a.has_task()
+    _claim(a)
+    assert a.has_task() and not b.has_task()
+    a.complete_task(tid, False)
+    assert not a.has_task()
+    _claim(a)
+    a.release_task(tid)
+    assert not a.has_task()
+
+
+def test_has_task_follows_decisions_and_ends_when_the_swarm_decides():
+    board = Board(Config(quorum=1))
+    tid = board.post_task("code", "x", priority=10, decision=True)
+    a, b = AgentTools(board, "a"), AgentTools(board, "b")
+    _claim(a), _claim(b)
+    assert a.has_task() and b.has_task()
+    a.submit_candidate(tid, "x", "k", 1.0)
+    assert not a.has_task() and not b.has_task()
+
+
+def test_has_task_ends_with_the_claim_timeout():
+    now = [0.0]
+    board = Board(Config(claim_timeout=10), clock=lambda: now[0])
+    board.post_task("code", "x", priority=10)
+    a = AgentTools(board, "a")
+    _claim(a)
+    now[0] = 11.0
+    assert not a.has_task()
+
+
+def test_has_task_is_not_offered_to_the_model():
+    tools = AgentTools(Board(), "a")
+    assert "has_task" not in str(tools.schemas()) and "error" in tools.call("has_task")

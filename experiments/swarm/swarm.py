@@ -1,14 +1,16 @@
 """End-to-end test: swarms of real model agents use quorbee on their own, through tool calls.
 
 Each MATH problem is a decision task on its own board, worked by a swarm of agents. Every agent
-is one conversation with the model, which gets quorbee's tools in the OpenAI format and decides
-itself what to call; its calls are run with AgentTools.handle(response, "openai"), as any user's
-agent loop would. Nothing is forced: the model writes its own keys and quality ratings.
+gets quorbee's tools in the OpenAI format; its calls are run with AgentTools.handle(response,
+"openai"), as any user's agent loop would. The model writes its own keys and quality ratings.
 
-Agents run in rounds (one model turn per active agent per round, batched on the GPU) and start a
-little apart, as real agents rarely start at the same moment. The board's clock counts rounds, so
-results do not depend on how fast the hardware is. An agent that ends its turn without calling a
-tool sleeps for a few rounds and is then asked to check the board again, as an agent runner would.
+The harness looks for tasks itself and calls the model only when an agent has one, each task in a
+new conversation: a resting agent costs nothing, as in the simulations (README, "Run agents
+without idle calls").
+
+Agents run in rounds (one model call per working agent per round) and start a little apart, as
+real agents rarely start at the same moment. The board's clock counts rounds, so results do not
+depend on how fast the model answers.
 
 The baseline is a majority vote over independent solutions to the same problems.
 
@@ -21,23 +23,24 @@ import json
 import random
 import re
 import statistics
+import threading
 import time
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from grading import extract_answer, same
-from quorbee import AgentTools, Board, Config
-from quorbee.mcp import WORKER_INSTRUCTIONS
+from quorbee import TOOL_SPECS, AgentTools, Board, Config, tool_schemas
 from quorbee.tools import parse_arguments
 
 SYSTEM = (
-    WORKER_INSTRUCTIONS
-    + " The tasks are competition math problems. When you solve one, reason step by step and put the final "
+    "You are one agent in a swarm that shares a task board; the other agents are not reachable directly. "
+    "You are given one task at a time. Follow its instructions and report with the tool they name. "
+    "The tasks are competition math problems. When you solve one, reason step by step and put the final "
     "answer in \\boxed{}; use that final answer, in its simplest form, as the key."
 )
-START = "Work on the shared board: call claim_next and follow the task you get."
-WAKE = "Some time has passed. Call claim_next to check the board again."
+REMIND = "You have not reported on your task yet. When you have finished, report with the tool its instructions name."
 SOLVE_SYS = "You solve competition math problems. Reason step by step and put the final answer in \\boxed{}."
 
 
@@ -45,13 +48,12 @@ SOLVE_SYS = "You solve competition math problems. Reason step by step and put th
 class Settings:
     agents: int = 5  # per swarm (problem)
     quorum: float = 3
-    accept_quality: float = 0.9  # Qwen2.5-7B rates generously; 0.9 separated right from wrong in calibration
+    accept_quality: float = 0.9  # for Qwen2.5-7B, which rates generously; set it relative to the model
     follow_half: float = 8.0
-    attrition: float = 0.05  # per round. An agent acts about every 5 rounds (claim, answer, pause, wake), so dances
-    #                          fade by 0.25 per agent cycle, the pace calibrated in sim/coordination_sim.py
+    attrition: float = 0.05  # per round: a dance lasts up to 20 rounds, long enough for every agent to act meanwhile
     stagger: int = 2  # rounds between agents' start
-    sleep: int = 2  # rounds an agent waits after ending its turn without a tool call
-    max_turns: int = 16  # per agent
+    turns_per_task: int = 4  # model calls before an unfinished task is handed back
+    max_turns: int = 16  # model calls per agent
     max_rounds: int = 60
     priority: float = 10.0  # decision tasks are urgent: agents take them almost surely
 
@@ -62,15 +64,27 @@ class Agent:
     id: str
     tools: AgentTools
     start: int
-    messages: list = field(default_factory=list)
-    wake_at: int = 0
+    messages: list = field(default_factory=list)  # the task in hand; every task starts a new conversation
+    finished: list = field(default_factory=list)  # conversations of earlier tasks
+    handed_back: int = 0
     turns: int = 0
     done: bool = False
-    retired: bool = False  # stopped because its conversation no longer fit
+    retired: bool = False  # a conversation of its no longer fit
     tool_calls: int = 0
     tool_errors: list = field(default_factory=list)
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cost: float = 0.0
+    task_turns: int = 0
+
+    def close(self) -> None:
+        """End the conversation about the current task; hand the task back if it is unfinished."""
+        for task in [json.loads(self.messages[1]["content"])] if self.messages and self.tools.has_task() else []:
+            self.tools.release_task(task["task_id"])
+            self.handed_back += 1
+        if self.messages:
+            self.finished.append(self.messages)
+        self.messages, self.task_turns = [], 0
 
 
 class RoundClock:
@@ -230,27 +244,60 @@ class TransformersChat:
         torch.cuda.empty_cache()
 
 
-class OpenAIChat:
-    """Any OpenAI-compatible endpoint (vLLM, Ollama, OpenRouter, the OpenAI API, ...)."""
+BUDGET_SPENT = "budget spent"
 
-    def __init__(self, client, model, max_tokens=1536, temperature=0.7, threads=16):
-        self.client, self.model = client, model
-        self.max_tokens, self.temperature, self.threads = max_tokens, temperature, threads
+
+class OpenAIChat:
+    """Any OpenAI-compatible endpoint (OpenRouter, vLLM, Ollama, the OpenAI API, ...).
+
+    `prices` are dollars per (prompt, completion) token, used when the endpoint does not report
+    the cost of a call itself, as OpenRouter does. Once `spent` reaches `budget`, no further call
+    is started. A call that keeps failing returns {"error": ...} instead of ending the run.
+    """
+
+    def __init__(self, client, model, max_tokens=32000, temperature=None, threads=32, budget=None, prices=(0.0, 0.0),
+                 retries=4, pause=5.0, **options):
+        self.client, self.model, self.threads, self.budget, self.prices = client, model, threads, budget, prices
+        self.retries, self.pause = retries, pause
+        self.options = {"max_tokens": max_tokens, **({} if temperature is None else {"temperature": temperature}), **options}
+        self.spent, self.calls, self.cut_off, self.failed = 0.0, 0, 0, 0
+        self._lock = threading.Lock()
+
+    def _one(self, messages: list, tools: Optional[list]) -> dict:
+        for attempt in range(self.retries):
+            if self.budget is not None and self.spent >= self.budget:
+                return {"error": BUDGET_SPENT, "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+            try:
+                r = self.client.chat.completions.create(
+                    model=self.model, messages=messages, **({"tools": tools} if tools else {}), **self.options
+                )
+                choice, u = r.choices[0], r.usage
+                message = choice.message.model_dump(exclude_none=True)
+                break
+            except Exception as e:  # noqa: BLE001 - rate limits, provider errors, answers without choices
+                error = f"{type(e).__name__}: {e}"[:300]
+                if getattr(e, "status_code", None) in (400, 401, 402, 403, 404):
+                    raise  # a wrong key, model or request, or no credit left: trying again will not help
+                time.sleep(self.pause * 2**attempt)
+        else:
+            with self._lock:
+                self.failed += 1
+            return {"error": error, "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+        cost = getattr(u, "cost", None)
+        if cost is None:
+            cost = u.prompt_tokens * self.prices[0] + u.completion_tokens * self.prices[1]
+        with self._lock:
+            self.spent += cost
+            self.calls += 1
+            self.cut_off += choice.finish_reason == "length"
+        return {
+            "choices": [{"message": message}],
+            "usage": {"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens, "cost": cost},
+        }
 
     def __call__(self, conversations: list, tools: Optional[list]) -> list:
-        from concurrent.futures import ThreadPoolExecutor
-
-        def one(messages):
-            extra = {"tools": tools} if tools else {}
-            r = self.client.chat.completions.create(
-                model=self.model, messages=messages, max_tokens=self.max_tokens, temperature=self.temperature, **extra
-            )
-            message = r.choices[0].message.model_dump(exclude_none=True)
-            usage = {"prompt_tokens": r.usage.prompt_tokens, "completion_tokens": r.usage.completion_tokens}
-            return {"choices": [{"message": message}], "usage": usage}
-
         with ThreadPoolExecutor(self.threads) as pool:
-            return list(pool.map(one, conversations))
+            return list(pool.map(lambda m: self._one(m, tools), conversations))
 
 
 class ScriptedChat:
@@ -263,16 +310,10 @@ class ScriptedChat:
     def _text(self, messages: list, tools) -> str:
         if not tools:
             return f"Solved. \\boxed{{{self._pick(messages[-1]['content'])}}}"
-        last = messages[-1]
-        result = json.loads(last["content"]) if last["role"] == "tool" else None
-        task = (result or {}).get("task") if result and "task" in result else None
+        if messages[-1]["role"] == "tool":
+            return "That did not work; let me think."
+        task = json.loads(messages[1]["content"])
         call = lambda name, **a: f'<tool_call>\n{json.dumps({"name": name, "arguments": a})}\n</tool_call>'
-        if last["role"] == "user" or (result is not None and "task" not in result and "error" not in result):
-            return call("claim_next") if last["role"] == "user" else "Done for now."
-        if result is not None and "error" in result:
-            return "That did not work; I will wait."
-        if task is None:
-            return "Nothing for me right now."
         if task["kind"] == "explore":
             answer = self._pick(task["description"])
             if self.rng.random() < 0.05:  # now and then a malformed call, as real models make
@@ -314,48 +355,58 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
         tasks.append(board.post_task("math", problem, priority=s.priority, decision=True))
         for a in range(s.agents):
             start = a * s.stagger
-            agent = Agent(p, f"agent-{a}", AgentTools(board, f"agent-{a}"), start, wake_at=start)
-            agent.messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": START}]
+            agent = Agent(p, f"agent-{a}", AgentTools(board, f"agent-{a}"), start)
             agents.append(agent)
-    schemas = agents[0].tools.schemas("openai")
+    # the harness looks for tasks itself, so the model does not need claim_next
+    schemas = tool_schemas("openai", [spec for spec in TOOL_SPECS if spec["name"] != "claim_next"])
 
     t0 = time.time()
     for r in range(s.max_rounds):
         clock.t = float(r)
-        for agent in agents:  # a decided swarm stops: its agents would only get {"task": null}
+        for agent in agents:  # a decided swarm stops: there is nothing left to do on its board
             if boards[agent.swarm].get_decision(tasks[agent.swarm])["status"] == "done":
+                agent.close()
                 agent.done = True
-        active = [a for a in agents if not a.done and a.wake_at <= r]
-        if not any(not a.done for a in agents):
+        if all(a.done for a in agents):
             break
+        for agent in agents:  # looking at the board costs nothing; the model is called only for a task
+            if not agent.done and not agent.messages and agent.start <= r:
+                task = agent.tools.claim_next()["task"]
+                if task is not None:
+                    agent.messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": json.dumps(task)}]
+        active = [a for a in agents if a.messages]
         if not active:
             continue
         responses = chat([a.messages for a in active], schemas)
         for agent, response in zip(active, responses):
-            if response.get("error") == TOO_LONG:  # its conversation outgrew the GPU: retire it, as a context limit would
-                agent.done = agent.retired = True
-                continue
-            message = response["choices"][0]["message"]
-            agent.messages.append(message)
             agent.turns += 1
+            agent.task_turns += 1
             agent.prompt_tokens += response["usage"]["prompt_tokens"]
             agent.completion_tokens += response["usage"]["completion_tokens"]
-            replies = agent.tools.handle(response, "openai")
-            for reply in replies:
-                result = json.loads(reply["content"])
-                agent.tool_calls += 1
-                if "error" in result:
-                    agent.tool_errors.append(result["error"])
-            agent.messages += replies
-            if agent.turns >= s.max_turns:
-                agent.done = True
-            elif not replies:  # ended its turn: wait, then look at the board again
-                agent.wake_at = r + 1 + s.sleep
-                agent.messages.append({"role": "user", "content": WAKE})
+            agent.cost += response["usage"].get("cost", 0.0)
+            if response.get("error") == TOO_LONG:
+                agent.retired = True
+                agent.task_turns = s.turns_per_task  # hand the task back; the next one starts a new conversation
+            elif "error" not in response:
+                agent.messages.append(response["choices"][0]["message"])
+                replies = agent.tools.handle(response, "openai")
+                for reply in replies:
+                    result = json.loads(reply["content"])
+                    agent.tool_calls += 1
+                    if "error" in result:
+                        agent.tool_errors.append(result["error"])
+                agent.messages += replies or [{"role": "user", "content": REMIND}]
+            agent.done = agent.turns >= s.max_turns
+            if agent.done or agent.task_turns >= s.turns_per_task or not agent.tools.has_task():
+                agent.close()
         decided = sum(b.get_decision(t)["status"] == "done" for b, t in zip(boards, tasks))
-        log(f"round {r:>2}: {len(active):>4} agents active, {decided}/{len(problems)} decided  ({(time.time() - t0) / 60:.1f} min)")
+        spent = f", ${sum(a.cost for a in agents):.2f}" if any(a.cost for a in agents) else ""
+        log(f"round {r:>2}: {len(active):>4} agents working, {decided}/{len(problems)} decided  ({(time.time() - t0) / 60:.1f} min{spent})")
         if checkpoint:
             checkpoint(_records(problems, boards, tasks, agents))
+        if any(response.get("error") == BUDGET_SPENT for response in responses):
+            log("stopped: the budget is spent, open swarms stay undecided")
+            break
     return _records(problems, boards, tasks, agents)
 
 
@@ -371,7 +422,8 @@ def _records(problems, boards, tasks, agents) -> list:
                 "agents": [
                     {
                         "id": a.id, "turns": a.turns, "retired": a.retired, "tool_calls": a.tool_calls, "tool_errors": a.tool_errors,
-                        "prompt_tokens": a.prompt_tokens, "completion_tokens": a.completion_tokens, "messages": a.messages,
+                        "prompt_tokens": a.prompt_tokens, "completion_tokens": a.completion_tokens, "cost": a.cost,
+                        "handed_back": a.handed_back, "conversations": a.finished + ([a.messages] if a.messages else []),
                     }
                     for a in mine
                 ],
@@ -391,8 +443,10 @@ def run_vote(problems: list, chat: Callable, n: int) -> list:
             {
                 "problem": problem,
                 "answers": [None if "error" in r else extract_answer(r["choices"][0]["message"]["content"] or "") for r in rs],
+                "failed": sum("error" in r for r in rs),
                 "prompt_tokens": sum(r["usage"]["prompt_tokens"] for r in rs),
                 "completion_tokens": sum(r["usage"]["completion_tokens"] for r in rs),
+                "cost": sum(r["usage"].get("cost", 0.0) for r in rs),
             }
         )
     return out
@@ -429,7 +483,8 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
     calls = prompt = completion = tool_calls = 0
     errors: Counter = Counter()
     quality = {"proposed": ([], []), "assessed": ([], [])}  # (right, wrong)
-    first_correct = proposals_n = proposals_correct = inspections_n = retired = 0
+    first_correct = proposals_n = proposals_correct = inspections_n = retired = handed_back = 0
+    cost = 0.0
     reply_chars = []  # reply text written alongside each submit_candidate call
     for rec, gold in zip(records, golds):
         d = rec["decision"]
@@ -451,7 +506,9 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
                 quality[e["action"]][0 if same(e["key"], gold) else 1].append(e["quality"])
         for a in rec["agents"]:
             retired += a.get("retired", False)
-            for m in a.get("messages", []):
+            handed_back += a["handed_back"]
+            cost += a["cost"]
+            for m in (m for conversation in a["conversations"] for m in conversation):
                 if m["role"] == "assistant" and any(c["function"]["name"] == "submit_candidate" for c in m.get("tool_calls") or []):
                     reply_chars.append(len((m.get("content") or "").strip()))
             calls += a["turns"]
@@ -484,7 +541,8 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         f"per problem: {proposals_n / max(n, 1):.1f} own solutions proposed, {inspections_n / max(n, 1):.1f} proposals inspected",
         f"submissions with no working in the reply: {sum(c == 0 for c in reply_chars)} of {len(reply_chars)}; "
         f"median reply {statistics.median(reply_chars) if reply_chars else 0:.0f} characters",
-        f"agents retired because their conversation no longer fit on the GPU: {retired}",
+        f"tasks handed back unfinished: {handed_back}; agents with a conversation too long for the GPU: {retired}",
+        f"cost per problem: swarm ${cost / max(n, 1):.4f}, vote ${sum(v.get('cost', 0.0) for v in votes) / max(n, 1):.4f}",
         f"tool calls: {tool_calls}, of which {sum(errors.values())} returned an error ({100 * sum(errors.values()) / max(tool_calls, 1):.1f} %)",
         *[f"    {c:>4} x {e}" for e, c in errors.most_common(6)],
         f"equivalent answers filed under different keys: {pct(fragmented):.0f} % of swarms",
@@ -502,6 +560,7 @@ def analyze(records: list, votes: list, golds: list, settings: Settings) -> tupl
         "fragmented_pct": pct(fragmented), "auc_proposed": auc_p, "auc_assessed": auc_a,
         "proposals": proposals_n / max(n, 1), "proposals_correct_pct": 100 * proposals_correct / max(proposals_n, 1),
         "empty_reply_submissions": sum(c == 0 for c in reply_chars), "submissions": len(reply_chars), "inspections": inspections_n / max(n, 1), "retired_agents": retired,
+        "handed_back": handed_back, "swarm_cost": cost, "vote_cost": sum(v.get("cost", 0.0) for v in votes),
     }
     return "\n".join(lines), summary
 

@@ -16,38 +16,40 @@ md = lambda s: cells.append(nbf.v4.new_markdown_cell(s.strip()))  # noqa: E731
 code = lambda s: cells.append(nbf.v4.new_code_cell(s.strip()))  # noqa: E731
 
 md("""
-# End-to-end: a swarm of real model agents uses quorbee on its own
+# quorbee end-to-end: a swarm of real model agents against a majority vote
 
-So far every quorbee experiment drove the agents through a harness. Here the model itself decides what to do: each agent is a conversation with **Qwen2.5-7B-Instruct**, which gets quorbee's tools in the OpenAI format and calls them on its own. Its calls run through `AgentTools.handle(response, "openai")`, exactly as in any user's agent loop. Nothing is forced: the model writes its own answers, keys and quality ratings.
+Each problem is a **decision task** on its own board, worked by a swarm of 5 agents. The agents use quorbee's tools on their own: the model writes its own answers, keys and quality ratings, and its calls run through `AgentTools.handle(response, "openai")`, as in any user's agent loop. The harness looks for tasks in plain code and calls the model only when an agent has one.
 
-* Each MATH problem (levels 4–5) is a **decision task** on its own board, worked by a swarm of 5 agents that start a little apart.
-* An agent that ends its turn without a tool call waits a few rounds and is asked to check the board again, as an agent runner would.
-* Baseline: a **majority vote** over 5 independent solutions to the same problems, plus a single agent.
+The baseline is a **majority vote** over 5 independent solutions to the same problems, plus a single agent.
 
-What it measures: how often swarms reach a decision, how often it is right, what it costs (model calls, tokens), how often tool calls go wrong, whether the model's self-reported quality separates right from wrong, and how often equivalent answers end up under different keys.
+**Setup:** *Internet on*, **no GPU needed**. Add your OpenRouter key under *Add-ons → Secrets* as `OPENROUTER_API_KEY` and attach it to this notebook. Run with `N_PROBLEMS = 10` first; it shows what a problem costs. `MAX_COST` stops the run before it spends more.
 
-**Kaggle settings:** Accelerator *GPU T4 x2*, *Internet on*. Try `N_PROBLEMS = 10` first (about an hour); the default 50 takes roughly 4 to 6 hours. Results are saved to `swarm.json` after every round.
+The vote runs first, because it shows whether the problems are hard enough: if a single agent already solves nearly all of them, a swarm cannot show any benefit.
 """)
 
 code("""
-MODEL = "Qwen/Qwen2.5-7B-Instruct"     # split over both T4s
-LEVELS = (4, 5)                         # as in the calibration run
-N_PROBLEMS = 50                         # one swarm each; try 10 first
+API_MODEL = "deepseek/deepseek-v4.1-flash"   # any OpenRouter model with tool support; the next cell checks it
+N_PROBLEMS = 10                         # try 10 first, then None for all 63
+MAX_COST = 3.0                          # dollars for the whole notebook; about 10 for all problems
+MAX_TOKENS = 32000                      # most tokens per model call, reasoning included
+TEMPERATURE = None                      # None = the model's default
 SEED = 0
 AGENTS = 5                              # per swarm; the vote baseline uses as many solutions
 QUORUM = 3
-ACCEPT_QUALITY = 0.9                    # Qwen2.5-7B rates generously (see docs/findings.md)
-TEMPERATURE = 0.7
-MAX_TOKENS = 1536                       # most tokens the model may write per turn
+ACCEPT_QUALITY = 0.5                    # quorbee's default; not calibrated for this model
+DATASETS = ["MathArena/hmmt_feb_2026", "MathArena/aime_2026"]   # 33 + 30 final-answer problems
+
+BASE_URL = "https://openrouter.ai/api/v1"   # or any other OpenAI-compatible endpoint
+KEY_NAME = "OPENROUTER_API_KEY"         # name of the Kaggle secret (or environment variable)
+
+# To run a local model on Kaggle's GPUs (T4 x2) instead, set BASE_URL = None. MAX_TOKENS = 1536 and
+# ACCEPT_QUALITY = 0.9 fit this one.
+MODEL = "Qwen/Qwen2.5-7B-Instruct"
 BATCH_SIZE = 8                          # most conversations per batch
-MAX_BATCH_TOKENS = 12000                # most padded prompt tokens per batch; lower it if the GPUs run out of memory
-PREFILL_CHUNK = 1024                    # prompts are read in pieces of this many tokens, so long conversations fit
-# Optional: use an OpenAI-compatible endpoint (vLLM, OpenRouter, an API) instead of the local model.
-# Put its key in Kaggle's secrets as OPENAI_API_KEY. None = local model.
-BASE_URL = None                         # e.g. "https://openrouter.ai/api/v1"
-API_MODEL = None                        # e.g. "qwen/qwen-2.5-7b-instruct"
+MAX_BATCH_TOKENS = 12000                # most padded prompt tokens per batch
+PREFILL_CHUNK = 1024                    # prompts are read in pieces of this many tokens
 """)
-code("!pip install -q math-verify")
+code("!pip install -q math-verify openai")
 
 md("## Code (embedded, so nothing needs uploading)")
 code("import os\nos.makedirs('quorbee', exist_ok=True)")
@@ -62,29 +64,36 @@ from swarm import dry_run
 print(dry_run())
 """)
 
-md("## Data")
-code("""
-import random
-from datasets import load_dataset
-
-math500 = load_dataset("HuggingFaceH4/MATH-500", split="test")
-pool = [r for r in math500 if r["level"] in LEVELS]
-rows = random.Random(SEED).sample(pool, min(N_PROBLEMS, len(pool)))
-problems = [r["problem"] for r in rows]
-golds = [r["answer"] for r in rows]
-print(len(pool), "problems at levels", LEVELS, "->", len(problems), "used")
-""")
-
 md("## Model")
 code("""
 from swarm import OpenAIChat, TransformersChat
 
 if BASE_URL:
-    from kaggle_secrets import UserSecretsClient
     from openai import OpenAI
 
-    client = OpenAI(base_url=BASE_URL, api_key=UserSecretsClient().get_secret("OPENAI_API_KEY"))
-    chat = OpenAIChat(client, API_MODEL, max_tokens=MAX_TOKENS, temperature=TEMPERATURE)
+    try:
+        from kaggle_secrets import UserSecretsClient
+
+        key = UserSecretsClient().get_secret(KEY_NAME)
+    except ImportError:  # not on Kaggle
+        key = os.environ[KEY_NAME]
+    client = OpenAI(base_url=BASE_URL, api_key=key, timeout=1200, max_retries=0)  # OpenAIChat retries itself
+    prices = (0.0, 0.0)
+    if "openrouter.ai" in BASE_URL:
+        import json, urllib.request
+
+        listed = {m["id"]: m for m in json.load(urllib.request.urlopen(BASE_URL + "/models"))["data"]}
+        usable = {i: m for i, m in listed.items() if "tools" in (m.get("supported_parameters") or [])}
+        price = lambda m: tuple(float(m["pricing"][k]) for k in ("prompt", "completion"))
+        if API_MODEL not in usable:
+            maker = API_MODEL.split("/")[0]
+            for i, m in sorted(usable.items()):
+                if i.startswith(maker + "/"):
+                    print(f"{i:55} ${price(m)[0] * 1e6:.3f} in, ${price(m)[1] * 1e6:.3f} out per million tokens")
+            raise SystemExit(f"{API_MODEL} is not on OpenRouter or has no tool support; pick one from the list above")
+        prices = price(usable[API_MODEL])
+        print(f"{API_MODEL}: ${prices[0] * 1e6:.3f} in, ${prices[1] * 1e6:.3f} out per million tokens")
+    chat = OpenAIChat(client, API_MODEL, max_tokens=MAX_TOKENS, temperature=TEMPERATURE, budget=MAX_COST, prices=prices)
 else:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -96,24 +105,62 @@ else:
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.float16, device_map="auto").eval()
-    chat = TransformersChat(model, tok, MAX_TOKENS, TEMPERATURE, BATCH_SIZE, MAX_BATCH_TOKENS, PREFILL_CHUNK)
+    chat = TransformersChat(model, tok, MAX_TOKENS, TEMPERATURE or 0.7, BATCH_SIZE, MAX_BATCH_TOKENS, PREFILL_CHUNK)
+NAME = API_MODEL if BASE_URL else MODEL
+
+
+def bill():
+    if BASE_URL:
+        print(f"so far: ${chat.spent:.2f} of ${MAX_COST:.2f}, {chat.calls} calls, {chat.cut_off} cut off at MAX_TOKENS, {chat.failed} failed")
+""")
+
+md("## Data")
+code("""
+import random
+from datasets import load_dataset
+
+pool = [r for name in DATASETS for r in load_dataset(name, split="train")]
+rows = random.Random(SEED).sample(pool, min(N_PROBLEMS or len(pool), len(pool)))
+problems = [r["problem"] for r in rows]
+golds = [str(r["answer"]) for r in rows]
+print(len(pool), "problems in", DATASETS, "->", len(problems), "used")
 """)
 
 md("""
 ## Smoke test: one agent, one problem
 
-Shows the agent's conversation turn by turn. Look for proper tool calls (`claim_next`, then `submit_candidate` with a key and a quality) rather than plain text.
+Shows the agent's conversation turn by turn. The first message is the task from the board. Look for a proper `submit_candidate` call with a key and a quality rather than plain text.
 """)
 code("""
 import json
 from swarm import Settings, run_swarms
 
 smoke = run_swarms(problems[:1], chat, Settings(agents=1, quorum=1, max_rounds=6), seed=SEED, log=lambda *_: None)[0]
-for m in smoke["agents"][0]["messages"][1:]:
+for m in (m for c in smoke["agents"][0]["conversations"] for m in c[1:]):
     text = m.get("content") or ""
     calls = [f"{c['function']['name']}({c['function']['arguments'][:200]})" for c in m.get("tool_calls", [])]
     print(f"--- {m['role']}:", (text[-500:] if m["role"] == "assistant" else text[:300]), *calls, sep="\\n")
 print("\\ndecision:", smoke["decision"]["status"], smoke["decision"]["winner"], "| gold:", golds[0])
+""")
+
+md("## Baseline: majority vote over independent solutions")
+code("""
+import json
+import time
+from grading import same
+from swarm import run_vote
+
+t0 = time.time()
+votes = run_vote(problems, chat, AGENTS)
+with open("votes.json", "w") as f:
+    json.dump({"golds": golds, "votes": votes}, f)
+print(f"votes done in {(time.time() - t0) / 60:.1f} min")
+bill()
+right = [same(v["answers"][i], g) for v, g in zip(votes, golds) for i in range(AGENTS)]
+share = sum(right) / len(right)
+print(f"single solutions right: {100 * share:.0f} % of {len(right)}; {sum(v['failed'] for v in votes)} calls failed")
+if share > 0.85:
+    print("These problems are too easy for this model to show a difference. Consider a smaller model or harder problems.")
 """)
 
 md("## Run the swarms")
@@ -127,24 +174,14 @@ t0 = time.time()
 
 def checkpoint(records):
     with open("swarm.json", "w") as f:
-        json.dump({"model": API_MODEL if BASE_URL else MODEL, "settings": vars(settings), "levels": LEVELS,
+        json.dump({"model": NAME, "settings": vars(settings), "datasets": DATASETS,
                    "seed": SEED, "golds": golds, "swarms": records}, f)
 
 
 records = run_swarms(problems, chat, settings, seed=SEED, checkpoint=checkpoint)
 checkpoint(records)
 print(f"swarms done in {(time.time() - t0) / 60:.1f} min")
-""")
-
-md("## Baseline: majority vote over independent solutions")
-code("""
-from swarm import run_vote
-
-t0 = time.time()
-votes = run_vote(problems, chat, AGENTS)
-with open("votes.json", "w") as f:
-    json.dump({"golds": golds, "votes": votes}, f)
-print(f"votes done in {(time.time() - t0) / 60:.1f} min")
+bill()
 """)
 
 md("## Results")
@@ -154,14 +191,15 @@ from swarm import analyze
 text, summary = analyze(records, votes, golds, settings)
 print(text)
 with open("summary.json", "w") as f:
-    json.dump({"model": API_MODEL if BASE_URL else MODEL, "settings": vars(settings), **summary}, f, indent=1)
+    json.dump({"model": NAME, "settings": vars(settings), **summary}, f, indent=1)
 """)
 
 md("""
 **How to read it**
 
 * **swarm, undecided -> leading option** is the fair comparison with the vote: every problem gets an answer, the decision where there is one, otherwise the option with the most support. **decided only** shows how good quorum decisions are when they happen.
-* **model calls** counts every turn, including short ones (claiming, waiting); **generated tokens** is the better measure of cost. Every turn also re-reads the conversation (**prompt tokens**).
+* **cost per problem** is the fairest measure of effort where the endpoint reports it; otherwise use **generated tokens** (reasoning included).
+* If the budget ran out, open swarms count as undecided and missing votes as wrong: raise `MAX_COST` before drawing conclusions.
 * **tool calls with an error** shows whether the model can use the tools unaided; the most common errors are listed.
 * **self-reported quality AUC** near 0.5 means the ratings the model writes into its tool calls do not tell right from wrong. Then `accept_quality` cannot filter wrong options and the swarm relies on independent agreement alone.
 * **equivalent answers under different keys** splits support for one answer over several options. Pluggable keys (next step 1 in AGENTS.md) are meant to fix this.
