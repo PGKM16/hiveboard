@@ -19,7 +19,6 @@ The baseline is a majority vote over independent solutions to the same problems.
 
 from __future__ import annotations
 
-import copy
 import json
 import random
 import re
@@ -56,6 +55,7 @@ class Settings:
     turns_per_task: int = 4  # model calls before an unfinished task is handed back
     max_turns: int = 16  # model calls per agent
     max_rounds: int = 60
+    max_trips: Optional[int] = 20  # per decision; no maths decision that succeeded needed more than 11
     priority: float = 10.0  # decision tasks are urgent: agents take them almost surely
 
 
@@ -199,8 +199,8 @@ class TransformersChat:
 
     def __call__(self, conversations: list, tools: Optional[list]) -> list:
         prompts = [
-            self.tok.apply_chat_template(for_template(c), tools=tools, tokenize=False, add_generation_prompt=True)
-            for c in conversations
+            self.tok.apply_chat_template(for_template(c), tools=t, tokenize=False, add_generation_prompt=True)
+            for c, t in zip(conversations, tools or [None] * len(conversations))
         ]
         lengths = [len(ids) for ids in self.tok(prompts)["input_ids"]]
         out: list = [None] * len(prompts)
@@ -306,7 +306,7 @@ class OpenAIChat:
 
     def __call__(self, conversations: list, tools: Optional[list]) -> list:
         with ThreadPoolExecutor(self.threads) as pool:
-            return list(pool.map(lambda m: self._one(m, tools), conversations))
+            return list(pool.map(self._one, conversations, tools or [None] * len(conversations)))
 
 
 class ScriptedChat:
@@ -341,9 +341,9 @@ class ScriptedChat:
 
     def __call__(self, conversations: list, tools: Optional[list]) -> list:
         out = []
-        for messages in conversations:
-            text = self._text(messages, tools)
-            message = parse_tool_calls(text) if tools else {"role": "assistant", "content": text}
+        for messages, offered in zip(conversations, tools or [None] * len(conversations)):
+            text = self._text(messages, offered)
+            message = parse_tool_calls(text) if offered else {"role": "assistant", "content": text}
             usage = {"prompt_tokens": sum(len(str(m.get("content") or "")) // 4 for m in messages), "completion_tokens": len(text) // 4}
             out.append({"choices": [{"message": message}], "usage": usage})
         return out
@@ -365,17 +365,7 @@ class Kit:
     system: str = SYSTEM
     option_key: Callable = math_key
     tools: Callable = lambda board, agent_id, problem: AgentTools(board, agent_id)
-    instructions: dict = field(default_factory=dict)  # replaces the board's own by kind, to compare wordings
-    content: Optional[str] = None  # replaces the description of submit_candidate's content, likewise
     workers: int = 1  # swarms whose tool calls run at the same time; more than 1 for slow tools
-
-    def schemas(self, specs: list) -> list:
-        # the harness looks for tasks itself, so the model does not need claim_next
-        specs = copy.deepcopy([spec for spec in specs if spec["name"] != "claim_next"])
-        for spec in specs:
-            if self.content and spec["name"] == "submit_candidate":
-                spec["parameters"]["properties"]["content"]["description"] = self.content
-        return tool_schemas("openai", specs)
 
 
 def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0, log=print, checkpoint=None,
@@ -384,7 +374,7 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
     s, kit = settings, kit or Kit()
     clock = RoundClock()
     boards, tasks, agents = [], [], []
-    config = Config(quorum=s.quorum, accept_quality=s.accept_quality, follow_half=s.follow_half, attrition=s.attrition)
+    config = Config(quorum=s.quorum, accept_quality=s.accept_quality, follow_half=s.follow_half, attrition=s.attrition, max_trips=s.max_trips)
     for p, problem in enumerate(problems):
         board = Board(config, clock=clock, rng=random.Random(seed * 100_003 + p), option_key=kit.option_key)
         boards.append(board)
@@ -393,13 +383,12 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
             start = a * s.stagger
             agent = Agent(p, f"agent-{a}", kit.tools(board, f"agent-{a}", problem), start)
             agents.append(agent)
-    schemas = kit.schemas(agents[0].tools.specs)
 
     t0 = time.time()
     for r in range(s.max_rounds):
         clock.t = float(r)
         for agent in agents:  # a decided swarm stops: there is nothing left to do on its board
-            if boards[agent.swarm].get_decision(tasks[agent.swarm])["status"] == "done":
+            if boards[agent.swarm].get_decision(tasks[agent.swarm])["status"] != "open":
                 agent.close()
                 agent.done = True
         if all(a.done for a in agents):
@@ -408,12 +397,12 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
             if not agent.done and not agent.messages and agent.start <= r:
                 task = agent.tools.claim_next()["task"]
                 if task is not None:
-                    task["instructions"] = kit.instructions.get(task["kind"], task.get("instructions"))
+                    agent.schemas = agent.tools.schemas("openai", task)
                     agent.messages = [{"role": "system", "content": kit.system}, {"role": "user", "content": json.dumps(task)}]
         active = [a for a in agents if a.messages]
         if not active:
             continue
-        responses = chat([a.messages for a in active], schemas)
+        responses = chat([a.messages for a in active], [a.schemas for a in active])
         turns: dict = {}  # by swarm: agents of one swarm act in order, swarms do not affect each other
         for agent, response in zip(active, responses):
             turns.setdefault(agent.swarm, []).append((agent, response))

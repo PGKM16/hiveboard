@@ -52,12 +52,12 @@ Agents never message each other. They only read and write a shared **board**.
 
 ## What we found
 
-Early results from simulations, one calibrated model and four live runs ([full findings](docs/findings.md)):
+Early results from simulations, one calibrated model and five live runs ([full findings](docs/findings.md)):
 
 * **Reliable and cheap.** In simulation, the bee mechanism reached one shared approach in almost every run with the fewest turns, while free discussion often deadlocked or herded. In small swarms it picks about as well as a vote; its advantage is reliability and cost.
 * **Real models can judge their peers.** Qwen2.5-7B told right from wrong solutions in blind checks (AUC 0.81) and was only moderately swayed by being told what others think.
 * **Large swarms need the right settings.** With 1000 agents, a quorum that grows with the swarm clearly beat a vote when options were similar (77 % vs 53 % best choice), and letting only 10 % of agents scout cut costs to a tenth to a third. Free discussion reached a decision in only 13 % of runs, and never when options were similar.
-* **For answers you can count, use a vote.** In our first clean comparison with real agents (GPT-4o mini, 50 maths problems), a swarm and a majority vote both got 35 right, but the swarm cost 2.7 times as much as a vote that stops at three equal answers. 48 of 50 swarms decided, but agents checking a proposal also accepted 12 of 15 wrong ones. Two earlier runs with a 7B model lost to the vote. Whether a swarm pays off where solutions can be checked by running them, or where answers can't be counted, is not yet shown.
+* **For answers you can count or test, use a vote or a single agent.** In our first clean comparison with real agents (GPT-4o mini, 50 maths problems), a swarm and a majority vote both got 35 right, but the swarm cost 2.7 times as much as a vote that stops at three equal answers. 48 of 50 swarms decided, but agents checking a proposal also accepted 12 of 15 wrong ones. Two earlier runs with a 7B model lost to the vote. With 50 coding problems, where agents could run programs, the swarm solved 35, the same share as a single agent at over four times the cost; a vote solved 38. Whether a swarm pays off for open-ended choices, where answers can't be counted, is not yet shown ([plan](docs/plan-open-decisions.md)).
 
 ## Setup
 
@@ -182,16 +182,13 @@ while True:
 The loops above let the model look for work itself. That is fine for a short job, but every look at the board is a paid model call that re-reads the conversation. Agents that wait for each other spend most of their calls this way (66–72 % of all turns in our live runs). For longer runs, look for tasks in plain code and call the model only when there is one:
 
 ```python
-from quorbee import TOOL_SPECS, tool_schemas
-
-schemas = tool_schemas("openai", [s for s in TOOL_SPECS if s["name"] != "claim_next"])
-
-while board.get_decision(design)["status"] != "done":
+while board.get_decision(design)["status"] == "open":     # then "done", or "undecided" if max_trips is set
     task = tools.claim_next()["task"]           # plain code, costs nothing
     if task is None:
         time.sleep(5)
         continue
     messages = [{"role": "user", "content": json.dumps(task)}]   # a new conversation per task
+    schemas = tools.schemas("openai", task)     # only the tools that fit this task
     for _ in range(10):
         response = client.chat.completions.create(model=MODEL, messages=messages, tools=schemas)
         messages.append(response.choices[0].message)
@@ -238,7 +235,7 @@ Claude Desktop starts local servers only as its own subprocess, so it connects t
 
 The bridge works for any client that only speaks MCP over stdio. If the server needs a token, add `"--token", "..."` to the arguments or set `QUORBEE_TOKEN` in the server's `env`.
 
-The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--accept-quality`, `--claim-timeout`) and agents cannot change them.
+The server tells each agent how to use the tools when it connects, so a short task prompt is enough. Add `?types=code,test` to an address to limit which task types that agent takes. Swarm settings are set when the server starts (`--quorum`, `--scouts`, `--max-trips`, `--accept-quality`, `--claim-timeout`) and agents cannot change them.
 
 The board is kept in `quorbee.db` (choose the file with `--board`, or `--memory` to keep nothing), so a server that is stopped or crashes carries on where it left off when started again. Its clock resumes too, so dances don't fade while the server is down. One server owns a board file at a time. A task held by an agent that stops answering goes back on the board after `--claim-timeout` seconds (30 minutes by default, `0` = never). If the agent finishes after all and nobody has taken the task over meanwhile, its result still counts.
 
@@ -270,12 +267,24 @@ def option_key(proposal):       # task_id, type, description, content, key, know
     for k in proposal["known"]:
         if same_number(proposal["key"], k):
             return k            # the same option as this one
-    return proposal["key"]      # a new option; return None if the proposal is unusable
+    return proposal["key"]      # a new option; raise Rejected(reason) if the proposal is unusable
 
 board = Board(option_key=option_key)      # or Board.open(path, option_key=option_key)
 ```
 
+To turn a proposal down, raise `quorbee.Rejected("test 2 fails: expected 4, got 5")`. The agent reads the reason, keeps its task and can submit an improved version. Say only what is wrong with this proposal, never what others proposed. Returning `None` does the same without a reason.
+
 For code, run the tests and return which of them pass: solutions that behave alike become one option, whatever the agents call them. The rule is ordinary code and may be slow; other agents carry on meanwhile. Agents don't see it, and never learn that somebody else proposed the same.
+
+### Limiting a decision
+
+Some tasks are too hard for your agents, and without a limit they keep trying. `max_trips` caps the explorations, inspections and rejected proposals a decision may use. When they are used up, its status becomes `undecided`, tasks that depend on it stay blocked, and `board.get_decision(id)` shows the options found so far for you to decide:
+
+```python
+board.post_task("design", "Choose the storage layer", decision=True, max_trips=20)
+```
+
+There is no limit by default, because the right one grows with the swarm. For 5 agents and a quorum of 3, 20 was enough for 86 of 89 decisions in our live runs, and most needed 3 to 6.
 
 ### Large swarms
 
@@ -301,13 +310,14 @@ Every change to the board is recorded: who posted, claimed, completed, proposed,
 |---|---|---|
 | `quorum` | 3 | agents that must back one option at the same time; a value between 0 and 1 is a share of `scouts` |
 | `scouts` | None | how many agents may take part in a decision (None = all) |
+| `max_trips` | None | explorations, inspections and rejected proposals before an open decision ends as `undecided` (None = no limit) |
 | `accept_quality` | 0.5 | minimum rating (0..1) to dance for an option. Models rate generously, so set this relative to your model: for Qwen2.5-7B, 0.9 separated right from wrong far better than 0.6 |
 | `follow_half` | 8.0 | dance activity at which an agent is equally likely to follow or explore; higher values mean more independent exploration |
 | `attrition` | 0.01 | how fast dances fade, per time unit of the board's clock |
 | `claim_timeout` | None | time after which a task held by an agent that stopped answering goes back on the board (None = never) |
 | `growth_rate`, `learn_rate`, `forget_rate`, ... | | task urgency and specialisation, see `quorbee/board.py` |
 
-`quorum` and `scouts` can also be set per decision in `post_task`.
+`quorum`, `scouts` and `max_trips` can also be set per decision in `post_task`.
 
 ### Reproducing the results
 

@@ -331,6 +331,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     parser.add_argument("--allow-origin", action="append", default=[], help="extra browser origin to accept")
     parser.add_argument("--quorum", type=float, help=f"default {Config.quorum}; between 0 and 1 = share of scouts")
     parser.add_argument("--scouts", type=int, help="agents that may take part in a decision (default: all)")
+    parser.add_argument("--max-trips", type=int, help="explorations, inspections and rejected proposals before an open decision ends undecided (default: no limit)")
     parser.add_argument("--accept-quality", type=float, help=f"minimum rating to dance (default {Config.accept_quality})")
     parser.add_argument(
         "--claim-timeout", type=float, default=1800,
@@ -338,7 +339,7 @@ def main(argv: Optional[list[str]] = None) -> None:
     )
     args = parser.parse_args(argv)
 
-    settings = {"quorum": args.quorum, "scouts": args.scouts, "accept_quality": args.accept_quality}
+    settings = {"quorum": args.quorum, "scouts": args.scouts, "max_trips": args.max_trips, "accept_quality": args.accept_quality}
     config = Config(**{k: v for k, v in settings.items() if v is not None}, claim_timeout=args.claim_timeout or None)
     if args.memory:
         board = Board(config)

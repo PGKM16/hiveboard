@@ -1,6 +1,6 @@
 """quorbee: insect-inspired coordination for LLM agent swarms."""
 
-from .board import Board, BoardError, Config, Task
+from .board import Board, BoardError, Config, Rejected, Task
 from .nest import NestSiteDecision, Site
 from .providers import PROVIDERS
 from .tools import (
@@ -20,6 +20,7 @@ __all__ = [
     "NestSiteDecision",
     "Site",
     "Config",
+    "Rejected",
     "Task",
     "AgentTools",
     "AuditorTools",
@@ -31,4 +32,4 @@ __all__ = [
     "anthropic_tools",
     "gemini_tools",
 ]
-__version__ = "0.9.0"
+__version__ = "0.10.0"

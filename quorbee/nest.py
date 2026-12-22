@@ -70,6 +70,8 @@ class NestSiteDecision:
         q, scouts = c.quorum, getattr(c, "scouts", None)
         if scouts is not None and scouts < 1:
             raise ValueError("scouts must be at least 1")
+        if getattr(c, "max_trips", None) is not None and c.max_trips < 1:
+            raise ValueError("max_trips must be at least 1")
         if q >= 1:
             return int(q)
         if q <= 0:
