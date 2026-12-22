@@ -260,7 +260,8 @@ class OpenAIChat:
         self.client, self.model, self.threads, self.budget, self.prices = client, model, threads, budget, prices
         self.retries, self.pause = retries, pause
         self.options = {"max_tokens": max_tokens, **({} if temperature is None else {"temperature": temperature}), **options}
-        self.spent, self.calls, self.cut_off, self.failed = 0.0, 0, 0, 0
+        self.spent, self.calls, self.cut_off, self.empty, self.failed = 0.0, 0, 0, 0, 0
+        self.last_error = None
         self._lock = threading.Lock()
 
     def _one(self, messages: list, tools: Optional[list]) -> dict:
@@ -272,16 +273,22 @@ class OpenAIChat:
                     model=self.model, messages=messages, **({"tools": tools} if tools else {}), **self.options
                 )
                 choice, u = r.choices[0], r.usage
-                message = choice.message.model_dump(exclude_none=True)
+                message = {"content": None, **choice.message.model_dump(exclude_none=True)}
                 break
             except Exception as e:  # noqa: BLE001 - rate limits, provider errors, answers without choices
                 error = f"{type(e).__name__}: {e}"[:300]
-                if getattr(e, "status_code", None) in (400, 401, 402, 403, 404):
-                    raise  # a wrong key, model or request, or no credit left: trying again will not help
+                if getattr(e, "status_code", None) in (400, 401, 402, 403, 404):  # trying again will not help
+                    if not self.calls:
+                        raise  # nothing has worked yet: a wrong key, model or setting
+                    attempt = self.retries
+                    break
                 time.sleep(self.pause * 2**attempt)
         else:
+            attempt = self.retries
+        if attempt == self.retries:
             with self._lock:
                 self.failed += 1
+                self.last_error = error
             return {"error": error, "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
         cost = getattr(u, "cost", None)
         if cost is None:
@@ -290,6 +297,7 @@ class OpenAIChat:
             self.spent += cost
             self.calls += 1
             self.cut_off += choice.finish_reason == "length"
+            self.empty += not message["content"] and not message.get("tool_calls")
         return {
             "choices": [{"message": message}],
             "usage": {"prompt_tokens": u.prompt_tokens, "completion_tokens": u.completion_tokens, "cost": cost},
@@ -387,7 +395,7 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
             if response.get("error") == TOO_LONG:
                 agent.retired = True
                 agent.task_turns = s.turns_per_task  # hand the task back; the next one starts a new conversation
-            elif "error" not in response:
+            elif "error" not in response and _says_something(response["choices"][0]["message"]):
                 agent.messages.append(response["choices"][0]["message"])
                 replies = agent.tools.handle(response, "openai")
                 for reply in replies:
@@ -408,6 +416,12 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
             log("stopped: the budget is spent, open swarms stay undecided")
             break
     return _records(problems, boards, tasks, agents)
+
+
+def _says_something(message: dict) -> bool:
+    """False for an answer with neither text nor tool calls, e.g. when the model spent all its tokens
+    on reasoning. APIs reject such a message in a conversation, so the agent is just asked again."""
+    return bool((message.get("content") or "").strip() or message.get("tool_calls"))
 
 
 def _records(problems, boards, tasks, agents) -> list:
@@ -432,23 +446,28 @@ def _records(problems, boards, tasks, agents) -> list:
     return records
 
 
-def run_vote(problems: list, chat: Callable, n: int) -> list:
-    """Baseline: n independent solutions per problem, no tools."""
-    conversations = [[{"role": "system", "content": SOLVE_SYS}, {"role": "user", "content": p}] for p in problems for _ in range(n)]
-    responses = chat(conversations, None)
-    out = []
-    for i, problem in enumerate(problems):
-        rs = responses[i * n : (i + 1) * n]
-        out.append(
-            {
-                "problem": problem,
-                "answers": [None if "error" in r else extract_answer(r["choices"][0]["message"]["content"] or "") for r in rs],
-                "failed": sum("error" in r for r in rs),
-                "prompt_tokens": sum(r["usage"]["prompt_tokens"] for r in rs),
-                "completion_tokens": sum(r["usage"]["completion_tokens"] for r in rs),
-                "cost": sum(r["usage"].get("cost", 0.0) for r in rs),
-            }
-        )
+def run_vote(problems: list, chat: Callable, n: int, attempts: int = Settings.turns_per_task) -> list:
+    """Baseline: n independent solutions per problem, no tools. A solution without a final answer is
+    asked for again, as often as an agent in the swarm is, so neither side gains from empty answers."""
+    out = [
+        {"problem": p, "answers": [None] * n, "failed": 0, "asked_again": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0}
+        for p in problems
+    ]
+    for attempt in range(attempts):
+        open_ = [(vote, i) for vote in out for i in range(n) if vote["answers"][i] is None]
+        if not open_:
+            break
+        responses = chat([[{"role": "system", "content": SOLVE_SYS}, {"role": "user", "content": v["problem"]}] for v, _ in open_], None)
+        for (vote, i), r in zip(open_, responses):
+            vote["asked_again"] += attempt > 0
+            vote["failed"] += "error" in r
+            if "error" not in r:
+                vote["answers"][i] = extract_answer(r["choices"][0]["message"].get("content") or "")
+            vote["prompt_tokens"] += r["usage"]["prompt_tokens"]
+            vote["completion_tokens"] += r["usage"]["completion_tokens"]
+            vote["cost"] += r["usage"].get("cost", 0.0)
+        if any(r.get("error") == BUDGET_SPENT for r in responses):
+            break
     return out
 
 

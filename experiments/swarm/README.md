@@ -7,7 +7,7 @@ The calibration experiment measured how well a model judges; the simulations sho
 1. Each problem is a decision task on its own board, worked by a swarm of 5 agents. Agents start two rounds apart, as real agents rarely start at the same moment.
 2. The harness looks for tasks in plain code and calls the model only when an agent has one, each task in a new conversation (the README's "Run agents without idle calls"). Tool calls run through `AgentTools.handle(response, "openai")`, as in any user's agent loop. The model writes its own answers, keys and quality ratings.
 3. An agent that answers without calling a tool is reminded to report; after 4 calls its task is handed back. The board's clock counts rounds, so results don't depend on the model's speed.
-4. Baseline: a majority vote over 5 independent solutions per problem (answers grouped by mathematical equivalence), and a single agent.
+4. Baseline: a majority vote over 5 independent solutions per problem (answers grouped by mathematical equivalence), and a single agent. A solution without a final answer is asked for again, as in the swarm.
 5. Reports how often swarms decide, how often they are right, their cost in dollars, calls and tokens, tool-call errors, whether self-reported quality separates right from wrong (AUC), and how often equivalent answers were filed under different keys.
 
 The problems are the 63 final-answer problems of HMMT February 2026 and AIME 2026 (MathArena). Earlier runs used MATH levels 4–5, which strong models solve almost completely. Models trained after these contests may have seen them; that affects the swarm and the vote alike.
