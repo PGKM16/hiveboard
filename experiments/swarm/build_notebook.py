@@ -20,24 +20,27 @@ md("""
 
 Each problem is a **decision task** on its own board, worked by a swarm of 5 agents. The agents use quorbee's tools on their own: the model writes its own answers, keys and quality ratings, and its calls run through `AgentTools.handle(response, "openai")`, as in any user's agent loop. The harness looks for tasks in plain code and calls the model only when an agent has one.
 
-The baseline is a **majority vote** over 5 independent solutions to the same problems, plus a single agent.
+The baseline is a **majority vote** over 5 independent solutions to the same problems, plus a single agent. For cost, the fair comparison is the vote that stops as soon as 3 answers agree.
 
-**Setup:** *Internet on*, **no GPU needed**. Add your OpenRouter key under *Add-ons → Secrets* as `OPENROUTER_API_KEY` and attach it to this notebook. Run with `N_PROBLEMS = 10` first; it shows what a problem costs. `MAX_COST` stops the run before it spends more.
+**Setup:** *Internet on*, **no GPU needed**. Add your OpenRouter key under *Add-ons → Secrets* as `OPENROUTER_API_KEY` and attach it to this notebook. `MAX_COST` stops the run before it spends more.
 
 The vote runs first, because it shows whether the problems are hard enough: if a single agent already solves nearly all of them, a swarm cannot show any benefit.
 """)
 
 code("""
-API_MODEL = "deepseek/deepseek-v4.1-flash"   # any OpenRouter model with tool support; the next cell checks it
-N_PROBLEMS = 10                         # try 10 first, then None for all 63
-MAX_COST = 3.0                          # dollars for the whole notebook; about 10 for all problems
-MAX_TOKENS = 32000                      # most tokens per model call, reasoning included
+# Pick problems the model gets right about half the time: only then can a swarm and a vote differ.
+API_MODEL = "openai/gpt-4o-mini"        # any OpenRouter model with tool support; checked below
+DATASETS = ["HuggingFaceH4/MATH-500"]   # levels 4-5 only, the same 50 problems as our Qwen2.5-7B runs
+N_PROBLEMS = 50                         # None = all
+MAX_COST = 2.0                          # dollars for the whole notebook
+MAX_TOKENS = 8000                       # most tokens per model call, reasoning included
+# For a strong reasoning model: API_MODEL = "deepseek/deepseek-v4.1-flash", MAX_TOKENS = 64000 and
+# DATASETS = ["MathArena/hmmt_feb_2026", "MathArena/aime_2026"] (63 problems; too easy for this model).
 TEMPERATURE = None                      # None = the model's default
 SEED = 0
 AGENTS = 5                              # per swarm; the vote baseline uses as many solutions
 QUORUM = 3
 ACCEPT_QUALITY = 0.5                    # quorbee's default; not calibrated for this model
-DATASETS = ["MathArena/hmmt_feb_2026", "MathArena/aime_2026"]   # 33 + 30 final-answer problems
 
 BASE_URL = "https://openrouter.ai/api/v1"   # or any other OpenAI-compatible endpoint
 KEY_NAME = "OPENROUTER_API_KEY"         # name of the Kaggle secret (or environment variable)
@@ -121,7 +124,12 @@ code("""
 import random
 from datasets import load_dataset
 
-pool = [r for name in DATASETS for r in load_dataset(name, split="train")]
+pool = [
+    r
+    for name in DATASETS
+    for r in load_dataset(name, split="test" if "MATH-500" in name else "train")
+    if r.get("level", 5) in (4, 5)  # MATH only; the other sets have no levels
+]
 rows = random.Random(SEED).sample(pool, min(N_PROBLEMS or len(pool), len(pool)))
 problems = [r["problem"] for r in rows]
 golds = [str(r["answer"]) for r in rows]
@@ -163,7 +171,9 @@ share = sum(right) / len(right)
 print(f"single solutions right: {100 * share:.0f} % of {len(right)}; {sum(v['failed'] for v in votes)} calls failed, {sum(v['asked_again'] for v in votes)} asked again, "
       f"{sum(a is None for v in votes for a in v['answers'])} without a final answer (counted as wrong)")
 if share > 0.85:
-    print("These problems are too easy for this model to show a difference. Consider a smaller model or harder problems.")
+    print("These problems may be too easy for this model to show a difference. Consider a smaller model or harder problems.")
+elif share < 0.2:
+    print("These problems may be too hard for this model: the swarm can only choose among mostly wrong answers.")
 """)
 
 md("## Run the swarms")
@@ -205,7 +215,7 @@ md("""
 * If the budget ran out, open swarms count as undecided and missing votes as wrong: raise `MAX_COST` before drawing conclusions.
 * **tool calls with an error** shows whether the model can use the tools unaided; the most common errors are listed.
 * **self-reported quality AUC** near 0.5 means the ratings the model writes into its tool calls do not tell right from wrong. Then `accept_quality` cannot filter wrong options and the swarm relies on independent agreement alone.
-* **equivalent answers under different keys** splits support for one answer over several options. Pluggable keys (next step 1 in AGENTS.md) are meant to fix this.
+* **equivalent answers under different keys** splits support for one answer over several options. The boards here use an `option_key` that compares answers mathematically, so this should be near 0 %.
 * `swarm.json` holds every conversation and board history, `votes.json` the baseline, and `summary.json` the numbers.
 """)
 

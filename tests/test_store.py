@@ -60,7 +60,7 @@ def test_a_reopened_board_is_the_same_board(tmp_path):
     assert again.complete_task("c", "t2", True, "built")["status"] == "done"
     action = again.claim_next("d", ["design"])  # b's dance survived the restart, so d is sent to inspect it
     assert (action["kind"], action["key"], action["candidate"]) == ("inspect", "X", "use X")
-    assert again.assess_candidate("d", decision, "X", 0.8)["winner"] == "X"
+    assert again.assess_candidate("d", decision, 0.8)["winner"] == "X"
     again.close()
     assert Board.open(path).get_decision(decision)["winner"] == "X"
 
@@ -164,3 +164,16 @@ def test_no_timeout_by_default():
     board.claim_next("a")
     clock.t = 1e9
     assert board.claim_next("b") is None
+
+
+def test_option_key_is_passed_again_on_open(tmp_path):
+    path = tmp_path / "b.db"
+    upper = lambda p: p["key"].upper()
+    board = Board.open(path, option_key=upper)
+    d = board.post_task("x", "q", priority=1e6, decision=True)
+    board.claim_next("a")
+    board.close()
+    again = Board.open(path, option_key=upper)
+    again.submit_candidate("a", d, "c", "k", 1.0)
+    assert again.get_decision(d)["sites"][0]["key"] == "K"
+    again.close()

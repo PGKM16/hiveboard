@@ -97,15 +97,14 @@ TOOL_SPECS: list[dict] = [
     {
         "name": "assess_candidate",
         "description": "Rate the proposal in an 'inspect' task after checking it yourself: quality from "
-        "0 (certainly wrong) to 1 (certainly right). Pass the key you were given.",
+        "0 (certainly wrong) to 1 (certainly right).",
         "parameters": {
             "type": "object",
             "properties": {
                 "task_id": {"type": "string"},
-                "key": {"type": "string"},
                 "quality": {"type": "number", "minimum": 0, "maximum": 1},
             },
-            "required": ["task_id", "key", "quality"],
+            "required": ["task_id", "quality"],
         },
     },
 ]
@@ -261,9 +260,9 @@ class AgentTools(_ToolSet):
         """Report your own solution for an explore task: outcome key and quality 0..1."""
         return self._safe(lambda: self.board.submit_candidate(self.agent_id, task_id, content, key, quality))
 
-    def assess_candidate(self, task_id: str, key: str, quality: float) -> dict:
+    def assess_candidate(self, task_id: str, quality: float) -> dict:
         """Rate a proposal you inspected, from 0 (certainly wrong) to 1 (certainly right)."""
-        return self._safe(lambda: self.board.assess_candidate(self.agent_id, task_id, key, quality))
+        return self._safe(lambda: self.board.assess_candidate(self.agent_id, task_id, quality))
 
     @staticmethod
     def _safe(fn: Callable[[], dict]) -> dict:

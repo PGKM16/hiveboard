@@ -88,7 +88,14 @@ class Board:
         clock: Callable[[], float] = time.monotonic,
         rng: Optional[random.Random] = None,
         store=None,
+        option_key: Optional[Callable[[dict], Optional[str]]] = None,
     ):
+        """option_key decides which proposals are the same option. It gets a proposal as a dict
+        (task_id, type, description, content, key as the agent wrote it, and known: the keys of
+        the options so far) and returns the key to file it under: one of `known` if it is the
+        same option, a new one otherwise, or None if the proposal is unusable. Without it, the
+        agents' own keys are compared as they are. It is code, so a board file does not keep it:
+        pass it again to Board.open. It may be called more than once for a proposal."""
         self.config = config or Config()
         self._clock = clock
         self._rng = rng or random.Random()
@@ -98,10 +105,17 @@ class Board:
         self._next_id = 1
         self._history: list[dict] = []
         self._store = store
+        self._option_key = option_key
         self._moved: set[str] = set()  # agents whose thresholds changed since the last save
 
     @classmethod
-    def open(cls, path: str, config: Optional[Config] = None, rng: Optional[random.Random] = None) -> "Board":
+    def open(
+        cls,
+        path: str,
+        config: Optional[Config] = None,
+        rng: Optional[random.Random] = None,
+        option_key: Optional[Callable[[dict], Optional[str]]] = None,
+    ) -> "Board":
         """A board kept in the SQLite file at `path`: loaded if the file exists, created otherwise.
 
         `config` replaces the saved default settings (decisions already posted keep theirs);
@@ -113,7 +127,7 @@ class Board:
         store = SQLiteStore(os.fspath(path))
         saved = store.load()
         if saved is None:
-            board = cls(config, rng=rng, store=store)
+            board = cls(config, rng=rng, store=store, option_key=option_key)
         else:
             start, offset = time.monotonic(), saved["now"]
             board = cls(
@@ -121,6 +135,7 @@ class Board:
                 clock=lambda: offset + (time.monotonic() - start),
                 rng=rng,
                 store=store,
+                option_key=option_key,
             )
             board._restore(saved)
         store.save_config(board.config)
@@ -256,21 +271,33 @@ class Board:
         key identifies the option, e.g. the final answer in canonical form, so that the
         same answer found by different agents counts as the same site. key=None means
         nothing usable was found. quality (0..1) is the agent's own assessment.
+        The board's option_key, if set, has the last word on the key.
         """
-        with self._lock:
-            task = self._decision_action(task_id, agent_id, "explore")
-            if task.status == "open":
-                task.nest.report_explore(agent_id, key, content, quality)
-                self._record(agent_id, "proposed", task.id, key=key, quality=round(float(quality), 3))
-            return self._after_nest(task, agent_id)
+        filed, known = key, None
+        while True:
+            with self._lock:
+                task, action = self._decision_action(task_id, agent_id, "explore", take=False)
+                current = list(task.nest.sites)
+                if action is None or self._option_key is None or key is None or known == current:
+                    if action is not None:
+                        self._decision_action(task_id, agent_id, "explore")
+                        task.nest.report_explore(agent_id, filed, content, quality)
+                        self._record(agent_id, "proposed", task.id, key=filed, quality=round(float(quality), 3))
+                    # the agent sees its own key: another spelling would tell it that others found this option
+                    return {**self._after_nest(task, agent_id), "committed_to": str(key) if task.nest.site_of(agent_id) else None}
+                known = current
+                proposal = {"task_id": task.id, "type": task.type, "description": task.description,
+                            "content": content, "key": str(key), "known": list(known)}
+            filed = self._option_key(proposal)  # outside the lock: it may run tests, and other agents go on meanwhile
+            filed = None if filed is None else str(filed)
 
-    def assess_candidate(self, agent_id: str, task_id: str, key: str, quality: float) -> dict:
-        """Report an inspecting agent's own quality rating (0..1) of a danced site."""
+    def assess_candidate(self, agent_id: str, task_id: str, quality: float) -> dict:
+        """Report an inspecting agent's own quality rating (0..1) of the site it was sent to."""
         with self._lock:
-            task = self._decision_action(task_id, agent_id, "inspect", key)
-            if task.status == "open":
-                task.nest.report_inspect(agent_id, key, quality)
-                self._record(agent_id, "assessed", task.id, key=str(key), quality=round(float(quality), 3))
+            task, action = self._decision_action(task_id, agent_id, "inspect")
+            if action is not None:
+                task.nest.report_inspect(agent_id, action["key"], quality)
+                self._record(agent_id, "assessed", task.id, key=action["key"], quality=round(float(quality), 3))
             return self._after_nest(task, agent_id)
 
     def get_decision(self, task_id: str) -> dict:
@@ -396,21 +423,22 @@ class Board:
             raise BoardError(f"{task_id} is not claimed by {agent_id}")
         return task
 
-    def _decision_action(self, task_id: str, agent_id: str, kind: str, key: Optional[str] = None) -> Task:
+    def _decision_action(self, task_id: str, agent_id: str, kind: str, take: bool = True) -> tuple[Task, Optional[dict]]:
+        """The decision task an agent reports on and the action it was given, None if the swarm has
+        decided meanwhile. Raises if it was not asked to do this. `take` ends the action."""
         task = self._tasks.get(task_id)
         if task is None or not task.decision:
             raise BoardError(f"{task_id} is not a decision task")
         if task.status != "open":
             task.pending.pop(agent_id, None)
-            return task  # decided meanwhile: the report is simply not needed any more
+            return task, None  # decided meanwhile: the report is simply not needed any more
         held = task.pending if agent_id in task.pending else task.expired  # late reports still count
         action = held.get(agent_id)
         if action is None or action["action"] != kind:
             raise BoardError(f"you were not asked to {kind} on {task_id}; call claim_next")
-        if key is not None and str(key) != action["key"]:
-            raise BoardError(f"you were asked to inspect option {action['key']!r}, not {key!r}")
-        del held[agent_id]
-        return task
+        if take:
+            del held[agent_id]
+        return task, action
 
     def _after_nest(self, task: Task, agent_id: str) -> dict:
         nest = task.nest
@@ -481,7 +509,7 @@ class Board:
             view["instructions"] = (
                 "Check this proposal yourself: work through it step by step in your reply and look "
                 "for errors before you decide. Only when you have finished, call assess_candidate "
-                "with its key and your honest quality rating from 0 (certainly wrong) to 1 "
+                "with your honest quality rating from 0 (certainly wrong) to 1 "
                 "(certainly right)."
             )
         return view

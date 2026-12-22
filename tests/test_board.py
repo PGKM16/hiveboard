@@ -288,9 +288,7 @@ def test_board_inspect_flow_and_wrong_moves():
     assert v["kind"] == "inspect" and v["key"] == "7" and v["candidate"] == "sol"
     with pytest.raises(BoardError):
         board.submit_candidate("b", d, "x", "8", 1.0)  # was asked to inspect, not explore
-    with pytest.raises(BoardError):
-        board.assess_candidate("b", d, "8", 1.0)  # wrong option
-    assert board.assess_candidate("b", d, "7", 0.9)["winner"] == "7"
+    assert board.assess_candidate("b", d, 0.9)["winner"] == "7"
 
 
 def test_late_report_after_decision_is_harmless():
@@ -325,7 +323,7 @@ def test_history_records_who_did_what_in_order():
     board.claim_next("b", types=["math"])
     board.submit_candidate("b", d, "sol", "7", 0.9)
     board.claim_next("c", types=["math"])
-    board.assess_candidate("c", d, "7", 0.8)
+    board.assess_candidate("c", d, 0.8)
     actions = [(e["agent"], e["action"], e["task_id"]) for e in board.history()]
     assert actions == [
         ("lead", "posted", w), ("a", "claimed", w), ("a", "completed", w),
@@ -383,3 +381,64 @@ def test_schemas_cover_every_function():
     names = [f.__name__ for f in tools.functions()]
     assert names == [t["function"]["name"] for t in openai_tools()]
     assert names == [t["name"] for t in anthropic_tools()]
+
+
+def _number(proposal):
+    """'7', '7.0' and '007' are one option; an answer that is no number is unusable."""
+    try:
+        value = float(proposal["key"])
+    except ValueError:
+        return None
+    return next((k for k in proposal["known"] if float(k) == value), proposal["key"])
+
+
+def test_option_key_files_equal_proposals_together():
+    board = Board(Config(quorum=2, follow_half=1e9), option_key=_number)
+    d = board.post_task("math", "q", priority=1e6, decision=True)
+    for agent in "ab":
+        assert board.claim_next(agent)["kind"] == "explore"
+    assert board.submit_candidate("a", d, "x", "7", 1.0)["committed_to"] == "7"
+    # the agent is told its own spelling, not that somebody else found this option before
+    answer = board.submit_candidate("b", d, "y", "7.0", 1.0)
+    assert answer["winner"] == "7" and answer["committed_to"] == "7.0"
+    assert [s["key"] for s in board.get_decision(d)["sites"]] == ["7"]
+    assert [e["key"] for e in board.history() if e["action"] == "proposed"] == ["7", "7"]
+
+
+def test_option_key_sees_the_proposal_and_can_reject_it():
+    seen = []
+    board = Board(option_key=lambda p: seen.append(p) or _number(p))
+    d = board.post_task("math", "q", priority=1e6, decision=True)
+    board.claim_next("a")
+    assert board.submit_candidate("a", d, "work", "seven", 1.0)["committed_to"] is None
+    assert seen == [{"task_id": d, "type": "math", "description": "q", "content": "work", "key": "seven", "known": []}]
+    assert board.get_decision(d)["sites"] == [] and not board.has_task("a")
+
+
+def test_option_key_runs_again_when_another_option_arrives_meanwhile():
+    board = Board(Config(quorum=2, follow_half=1e9))
+    d = board.post_task("math", "q", priority=1e6, decision=True)
+    board.claim_next("a"), board.claim_next("b")
+    calls = []
+
+    def slow(p):
+        calls.append(p["known"])
+        if len(calls) == 1:  # while a's proposal is being checked, b's arrives
+            board.submit_candidate("b", d, "y", "7", 1.0)
+        return _number(p)
+
+    board._option_key = slow
+    assert board.submit_candidate("a", d, "x", "7.0", 1.0)["winner"] == "7"
+    assert calls == [[], [], ["7"]]
+
+
+def test_a_failing_option_key_keeps_the_agents_task():
+    def broken(proposal):
+        raise RuntimeError("tests could not start")
+
+    board = Board(option_key=broken)
+    d = board.post_task("math", "q", priority=1e6, decision=True)
+    board.claim_next("a")
+    with pytest.raises(RuntimeError):
+        board.submit_candidate("a", d, "x", "7", 1.0)
+    assert board.has_task("a") and board.get_decision(d)["sites"] == []
