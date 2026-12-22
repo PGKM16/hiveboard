@@ -52,12 +52,12 @@ Agents never message each other. They only read and write a shared **board**.
 
 ## What we found
 
-Early results from simulations, one calibrated model and three live runs ([full findings](docs/findings.md)):
+Early results from simulations, one calibrated model and four live runs ([full findings](docs/findings.md)):
 
 * **Reliable and cheap.** In simulation, the bee mechanism reached one shared approach in almost every run with the fewest turns, while free discussion often deadlocked or herded. In small swarms it picks about as well as a vote; its advantage is reliability and cost.
 * **Real models can judge their peers.** Qwen2.5-7B told right from wrong solutions in blind checks (AUC 0.81) and was only moderately swayed by being told what others think.
 * **Large swarms need the right settings.** With 1000 agents, a quorum that grows with the swarm clearly beat a vote when options were similar (77 % vs 53 % best choice), and letting only 10 % of agents scout cut costs to a tenth to a third. Free discussion reached a decision in only 13 % of runs, and never when options were similar.
-* **Not yet shown with real agents.** In two live runs, swarms of Qwen2.5-7B agents using the tools on their own got 36 % and 30 % of hard maths problems right, against 70 % and 74 % for a majority vote of the same model. The model reasoned less with tools, and in the second run most answers were lost to broken tool calls, which quorbee now tolerates. A first small run with a strong model (DeepSeek V4.1 Flash, 10 contest problems) used the tools well: 9 of 10 swarms decided, all correctly. But the model solved every problem it finished, so that run says nothing about whether a swarm answers better than a vote.
+* **For answers you can count, use a vote.** In our first clean comparison with real agents (GPT-4o mini, 50 maths problems), a swarm and a majority vote both got 35 right, but the swarm cost 2.7 times as much as a vote that stops at three equal answers. 48 of 50 swarms decided, but agents checking a proposal also accepted 12 of 15 wrong ones. Two earlier runs with a 7B model lost to the vote. Whether a swarm pays off where solutions can be checked by running them, or where answers can't be counted, is not yet shown.
 
 ## Setup
 
