@@ -1,6 +1,6 @@
 # Findings
 
-What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and three small live runs, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
+What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and four small live runs, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
 
 ## The question
 
@@ -155,9 +155,30 @@ Two faults in quorbee showed up and are fixed:
 * **The same answer under different keys.** One swarm filed `8\sqrt6`, `8√6` and `8\sqrt{6}` as three options and needed 8 calls and 19 rounds. The board now takes an `option_key` function that decides when two proposals are the same option.
 * **Inspectors had to repeat the key.** All 3 tool errors were doubled backslashes in it. The board knows which option it handed out, so `assess_candidate` no longer asks.
 
+## 7. In maths, a swarm ties with a vote and costs more
+
+The first clean comparison: GPT-4o mini through OpenRouter, the 50 MATH problems of section 5, swarms of 5, quorum 3, `accept_quality` 0.5. No call was cut off or failed, and 1 of 222 tool calls returned an error.
+
+| | correct | cost per problem |
+|---|---|---|
+| swarm of 5 (2 undecided swarms counted by their leading option) | 35 of 50 | $0.0049 |
+| vote of 5 | 35 of 50 | $0.0023 |
+| vote that stops at 3 equal answers | 35 of 50 | **$0.0018** |
+| single agent | 30 of 50 | about $0.0005 |
+
+Swarm and vote differed on 6 problems and won 3 each.
+
+* **Agents no longer solve worse with tools.** Their first three proposals were right 64 % of the time, as were solutions without tools.
+* **The mechanism is reliable.** 48 of 50 swarms decided.
+* **Inspection hardly filtered.** Inspectors accepted all 13 right answers, but also 12 of 15 wrong ones. In maths, checking an answer is about as hard as finding it.
+* **The working is written twice,** in the reply and again as the proposal's content, because the instructions ask for both. This is a large part of the extra cost. A shorter wording is compared in `experiments/coding/` before the library changes.
+* **Hard problems are expensive.** The 9 problems not decided within 9 rounds took almost half the money, and the swarm did no better on them than the vote.
+
+**So for answers that can simply be counted, a vote is the better tool.** A swarm can only earn its cost where checking is easier than solving, or where answers cannot be counted. `experiments/coding/` tests the first case; the second is untested.
+
 ## Limits
 
-* Mostly one model (Qwen2.5-7B-Instruct), one task type (maths). In both live runs with agents using the tools on their own (section 5), the swarm did worse than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
+* Few models and one task type (maths). In no live run with agents using the tools on their own (sections 5 to 7) did the swarm do better than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
 * In the simulations, better options are found more often, and sycophancy is modelled as a pull toward approval. The scrutiny effect of negative cues (section 3) is not modelled.
 * Free discussion is simulated as agents updating toward a mix of their own judgement and popularity. Real debates between LLMs are richer.
 * Division of labour by response thresholds is implemented but not yet tested.

@@ -19,6 +19,7 @@ The baseline is a majority vote over independent solutions to the same problems.
 
 from __future__ import annotations
 
+import copy
 import json
 import random
 import re
@@ -31,7 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from grading import extract_answer, same
-from quorbee import TOOL_SPECS, AgentTools, Board, Config, tool_schemas
+from quorbee import AgentTools, Board, Config, tool_schemas
 from quorbee.tools import parse_arguments
 
 SYSTEM = (
@@ -356,22 +357,43 @@ def math_key(proposal: dict) -> str:
     return next((k for k in proposal["known"] if same(proposal["key"], k)), proposal["key"])
 
 
-def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0, log=print, checkpoint=None) -> list:
+@dataclass
+class Kit:
+    """What a kind of problem needs: the agents' system prompt, their tools and the board's option_key."""
+
+    task_type: str = "math"
+    system: str = SYSTEM
+    option_key: Callable = math_key
+    tools: Callable = lambda board, agent_id, problem: AgentTools(board, agent_id)
+    instructions: dict = field(default_factory=dict)  # replaces the board's own by kind, to compare wordings
+    content: Optional[str] = None  # replaces the description of submit_candidate's content, likewise
+    workers: int = 1  # swarms whose tool calls run at the same time; more than 1 for slow tools
+
+    def schemas(self, specs: list) -> list:
+        # the harness looks for tasks itself, so the model does not need claim_next
+        specs = copy.deepcopy([spec for spec in specs if spec["name"] != "claim_next"])
+        for spec in specs:
+            if self.content and spec["name"] == "submit_candidate":
+                spec["parameters"]["properties"]["content"]["description"] = self.content
+        return tool_schemas("openai", specs)
+
+
+def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0, log=print, checkpoint=None,
+               kit: Optional[Kit] = None) -> list:
     """Run one swarm per problem, all in parallel; return one record per problem."""
-    s = settings
+    s, kit = settings, kit or Kit()
     clock = RoundClock()
     boards, tasks, agents = [], [], []
     config = Config(quorum=s.quorum, accept_quality=s.accept_quality, follow_half=s.follow_half, attrition=s.attrition)
     for p, problem in enumerate(problems):
-        board = Board(config, clock=clock, rng=random.Random(seed * 100_003 + p), option_key=math_key)
+        board = Board(config, clock=clock, rng=random.Random(seed * 100_003 + p), option_key=kit.option_key)
         boards.append(board)
-        tasks.append(board.post_task("math", problem, priority=s.priority, decision=True))
+        tasks.append(board.post_task(kit.task_type, problem, priority=s.priority, decision=True))
         for a in range(s.agents):
             start = a * s.stagger
-            agent = Agent(p, f"agent-{a}", AgentTools(board, f"agent-{a}"), start)
+            agent = Agent(p, f"agent-{a}", kit.tools(board, f"agent-{a}", problem), start)
             agents.append(agent)
-    # the harness looks for tasks itself, so the model does not need claim_next
-    schemas = tool_schemas("openai", [spec for spec in TOOL_SPECS if spec["name"] != "claim_next"])
+    schemas = kit.schemas(agents[0].tools.specs)
 
     t0 = time.time()
     for r in range(s.max_rounds):
@@ -386,32 +408,22 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
             if not agent.done and not agent.messages and agent.start <= r:
                 task = agent.tools.claim_next()["task"]
                 if task is not None:
-                    agent.messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": json.dumps(task)}]
+                    task["instructions"] = kit.instructions.get(task["kind"], task.get("instructions"))
+                    agent.messages = [{"role": "system", "content": kit.system}, {"role": "user", "content": json.dumps(task)}]
         active = [a for a in agents if a.messages]
         if not active:
             continue
         responses = chat([a.messages for a in active], schemas)
+        turns: dict = {}  # by swarm: agents of one swarm act in order, swarms do not affect each other
         for agent, response in zip(active, responses):
-            agent.turns += 1
-            agent.task_turns += 1
-            agent.prompt_tokens += response["usage"]["prompt_tokens"]
-            agent.completion_tokens += response["usage"]["completion_tokens"]
-            agent.cost += response["usage"].get("cost", 0.0)
-            if response.get("error") == TOO_LONG:
-                agent.retired = True
-                agent.task_turns = s.turns_per_task  # hand the task back; the next one starts a new conversation
-            elif "error" not in response and _says_something(response["choices"][0]["message"]):
-                agent.messages.append(response["choices"][0]["message"])
-                replies = agent.tools.handle(response, "openai")
-                for reply in replies:
-                    result = json.loads(reply["content"])
-                    agent.tool_calls += 1
-                    if "error" in result:
-                        agent.tool_errors.append(result["error"])
-                agent.messages += replies or [{"role": "user", "content": REMIND}]
-            agent.done = agent.turns >= s.max_turns
-            if agent.done or agent.task_turns >= s.turns_per_task or not agent.tools.has_task():
-                agent.close()
+            turns.setdefault(agent.swarm, []).append((agent, response))
+        run = lambda swarm: [_turn(agent, response, s) for agent, response in swarm]
+        if kit.workers > 1:
+            with ThreadPoolExecutor(kit.workers) as pool:
+                list(pool.map(run, turns.values()))
+        else:
+            for swarm in turns.values():
+                run(swarm)
         decided = sum(b.get_decision(t)["status"] == "done" for b, t in zip(boards, tasks))
         spent = f", ${sum(a.cost for a in agents):.2f}" if any(a.cost for a in agents) else ""
         log(f"round {r:>2}: {len(active):>4} agents working, {decided}/{len(problems)} decided  ({(time.time() - t0) / 60:.1f} min{spent})")
@@ -421,6 +433,30 @@ def run_swarms(problems: list, chat: Callable, settings: Settings, seed: int = 0
             log("stopped: the budget is spent, open swarms stay undecided")
             break
     return _records(problems, boards, tasks, agents)
+
+
+def _turn(agent: Agent, response: dict, s: Settings) -> None:
+    """Carry out what the model answered: run its tool calls, and end its task when it has reported."""
+    agent.turns += 1
+    agent.task_turns += 1
+    agent.prompt_tokens += response["usage"]["prompt_tokens"]
+    agent.completion_tokens += response["usage"]["completion_tokens"]
+    agent.cost += response["usage"].get("cost", 0.0)
+    if response.get("error") == TOO_LONG:
+        agent.retired = True
+        agent.task_turns = s.turns_per_task  # hand the task back; the next one starts a new conversation
+    elif "error" not in response and _says_something(response["choices"][0]["message"]):
+        agent.messages.append(response["choices"][0]["message"])
+        replies = agent.tools.handle(response, "openai")
+        for reply in replies:
+            result = json.loads(reply["content"])
+            agent.tool_calls += 1
+            if "error" in result:
+                agent.tool_errors.append(result["error"])
+        agent.messages += replies or [{"role": "user", "content": REMIND}]
+    agent.done = agent.turns >= s.max_turns
+    if agent.done or agent.task_turns >= s.turns_per_task or not agent.tools.has_task():
+        agent.close()
 
 
 def _says_something(message: dict) -> bool:
@@ -438,6 +474,7 @@ def _records(problems, boards, tasks, agents) -> list:
                 "problem": problem,
                 "decision": board.get_decision(task),
                 "history": board.history(limit=10_000),
+                "contents": {key: site.contents[0][1] for key, site in board._tasks[task].nest.sites.items()},
                 "agents": [
                     {
                         "id": a.id, "turns": a.turns, "retired": a.retired, "tool_calls": a.tool_calls, "tool_errors": a.tool_errors,

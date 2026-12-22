@@ -42,7 +42,7 @@ python experiments/swarm/build_notebook.py
 
 Run 3, a trial with DeepSeek V4.1 Flash on 10 contest problems: swarm 9 of 10, vote 10 of 10, too easy to compare quality ([docs/findings.md](../../docs/findings.md), section 6).
 
-Runs 1 and 2 are analysed in section 5. In run 2, 87 % of first answers never reached the board, because of broken JSON and a harness limit of 256 tokens on retries. Both are fixed, but not yet measured in a new run.
+Run 4, GPT-4o mini on the 50 MATH problems: swarm and vote 35 of 50 each, the swarm at a higher cost (section 7). Runs 1 and 2 are analysed in section 5. In run 2, 87 % of first answers never reached the board, because of broken JSON and a harness limit of 256 tokens on retries. Both are fixed, but not yet measured in a new run.
 
 ## Settings
 
