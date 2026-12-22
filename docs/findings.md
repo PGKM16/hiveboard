@@ -1,6 +1,6 @@
 # Findings
 
-What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and one live run with real agents, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
+What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and two live runs of one small model, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
 
 ## The question
 
@@ -103,11 +103,32 @@ The swarm never got a problem right that the vote got wrong. The decision mechan
 * **Typed-in self-ratings carried almost no signal.** 221 of 285 ratings were exactly 1.0. They separated right from wrong at AUC 0.62 when proposing and 0.61 when checking, against 0.81 in calibration, where scores were read from digit probabilities rather than typed into a tool argument. Agents inspected only 0.9 proposals per problem.
 * **Smaller faults:** 9.3 % of tool calls returned an error (mostly calling a tool the task did not ask for, or invalid JSON from LaTeX backslashes), and in 10 % of swarms the same answer was filed under different keys (e.g. `450/7` and `\frac{450}{7}`).
 
-In response, the explore and inspect instructions now ask agents to write out their full working in the reply before calling a tool, and the `content` field is described as the complete solution including the working. Whether that closes the gap is to be measured by a rerun; the result of this section is from the previous wording. The run says nothing yet about stronger models, which are next.
+### Rerun with "full working first": better answers, but most were lost
+
+In response, the explore and inspect instructions now ask agents to write out their full working before calling a tool, and `content` is described as the complete solution including the working. The rerun used the same problems and settings:
+
+| | first run | rerun |
+|---|---|---|
+| swarm correct (undecided swarms counted by their leading option) | 36 % | 30 % |
+| majority vote of 5 / single agent (differences are sampling noise) | 70 % / 62 % | 74 % / 70 % |
+| swarms that decided, and how many of those were right | 35 of 50, 15 right | 10 of 50, 8 right |
+| tool calls with an error | 9 % | 28 % |
+| agents' first answers right, including those that never reached the board | 22 % | **44 %** |
+| first answers that never reached the board | 10 % | **87 %** |
+
+The last two rows were computed afterwards by reading the answers out of the rejected tool calls.
+
+* **The wording helped, but not as intended.** Answers were right twice as often, still short of the 65 % the model reaches without tools. The model wrote its working into the tool call's `content`, not into the reply (227 of 235 first attempts had no reply text).
+* **The longer text broke the calls.** Raw line breaks and unescaped backslashes made the JSON invalid, and quorbee rejected it. It now accepts exactly these two faults when the JSON is otherwise sound. Replayed on this run, 192 of the 204 lost first answers would have been read.
+* **The harness made it worse.** It allowed only 256 tokens on a retry after an error, so 225 submissions were cut off. Every turn now has the same limit. Because of this fault the rerun's swarm score is not a fair measure of the swarm.
+* **Even without the losses, the vote would probably have won.** A plain majority of each swarm's first answers, lost ones included, is right on 28 of 50 problems (56 %).
+* **Most turns were idle.** Agents asking for work when there was none, or replying without calling a tool, made up 66 % of all turns in the first run and 72 % in the rerun. This is the largest part of the swarm's overhead and does not depend on the model's skill.
+
+We stop here with this model: tuning further would fit the library to a small, dated model.
 
 ## Limits
 
-* One model (Qwen2.5-7B-Instruct), one task type (maths). The only live run with agents using the tools on their own (section 5) did worse than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
+* One model (Qwen2.5-7B-Instruct), one task type (maths). In both live runs with agents using the tools on their own (section 5), the swarm did worse than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
 * In the simulations, better options are found more often, and sycophancy is modelled as a pull toward approval. The scrutiny effect of negative cues (section 3) is not modelled.
 * Free discussion is simulated as agents updating toward a mix of their own judgement and popularity. Real debates between LLMs are richer.
 * Division of labour by response thresholds is implemented but not yet tested.

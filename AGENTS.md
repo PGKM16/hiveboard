@@ -31,6 +31,7 @@ The promise: agents of similar skill reach **one shared approach** reliably and 
 | A poor rating means "no dance", never a veto | Matches the bees; vetoes let one harsh or noisy agent block good options |
 | `scouts` and quorum as a share of scouts | With 1000 agents, a fixed quorum of 3 wasted the swarm's size; a growing quorum beat a vote on similar options (77 % vs 53 %), and scouts cut cost to a tenth to a third |
 | `follow_half` default 8 | Best in small swarms with the measured values |
+| Badly escaped JSON arguments accepted, nothing else repaired | Raw line breaks and stray backslashes in long answers cost a live run most of its proposals; replayed, 192 of 204 lost first answers are read. Valid JSON is never touched, cut-off calls stay errors |
 | Scores read from digit probabilities | Calibration must not depend on a model following an output format |
 
 Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 0.11 (blind-check AUC 0.81) and sycophancy s ≈ 0.2. Models rate generously, so `accept_quality` must be set relative to the model (0.9 worked for this one; 0.6 accepted two thirds of wrong solutions).
@@ -72,7 +73,7 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 Ordered by importance for real use with current frontier models:
 
 1. **Pluggable key and quality.** Let users pass a function that decides when two proposals count as the same option (e.g. "which tests pass" for code) and an assessor for quality (tests, linters, a build; an LLM rating as fallback). Without this, decisions only work for short, exact answers.
-2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. `experiments/swarm/` lets Qwen2.5-7B use the tools on its own on MATH. Its first run lost to a majority vote (36 % vs 70 %) because the model skipped its reasoning when it had tools; the instructions now ask for the full working first, and one rerun tests that. Don't tune the library further to this 7B model: after the rerun, frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
+2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. In `experiments/swarm/`, Qwen2.5-7B used the tools on its own on MATH and lost to a majority vote twice (`docs/findings.md`, section 5). Don't tune the library further to this model. Next: a much stronger model, on problems hard enough that a single agent often fails, and less overhead (about 70 % of turns were idle agents checking for work); then frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
 3. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
 4. **Calibrate more models and task types** with `experiments/calibration/`.
 

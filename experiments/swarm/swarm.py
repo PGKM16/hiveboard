@@ -29,6 +29,7 @@ from typing import Any, Callable, Optional
 from grading import extract_answer, same
 from quorbee import AgentTools, Board, Config
 from quorbee.mcp import WORKER_INSTRUCTIONS
+from quorbee.tools import parse_arguments
 
 SYSTEM = (
     WORKER_INSTRUCTIONS
@@ -90,9 +91,10 @@ def parse_tool_calls(text: str) -> dict:
     calls = []
     for i, raw in enumerate(_CALL.findall(text)):
         try:
-            data = json.loads(raw)
-            name, args = data["name"], json.dumps(data.get("arguments") or {})
-        except (json.JSONDecodeError, KeyError, TypeError):
+            data = parse_arguments(raw)
+            args = data.get("arguments") or {}
+            name, args = data["name"], args if isinstance(args, str) else json.dumps(args)
+        except (json.JSONDecodeError, KeyError, TypeError, AttributeError):
             found = re.search(r'"name"\s*:\s*"([^"]+)"', raw)
             name, args = (found.group(1) if found else "invalid"), raw  # quorbee reports the bad JSON to the model
         calls.append({"id": f"call_{i}", "type": "function", "function": {"name": name, "arguments": args}})
@@ -123,21 +125,6 @@ def for_template(messages: list) -> list:
 
 
 # ---------------------------------------------------------------- model back ends
-
-
-def needs_long_answer(messages: list, tools: Optional[list]) -> bool:
-    """True when the model is to solve or check a problem: always without tools, and with tools
-    right after claim_next handed the agent an explore or inspect task."""
-    if not tools:
-        return True
-    last = messages[-1]
-    if last["role"] != "tool":
-        return False
-    try:
-        task = json.loads(last["content"]).get("task")
-    except (json.JSONDecodeError, AttributeError):
-        return False
-    return bool(task) and task.get("kind") in ("explore", "inspect")
 
 
 def token_batches(lengths: list, indices: list, max_count: int, max_tokens: int) -> list:
@@ -177,9 +164,7 @@ TOO_LONG = "context too long for this GPU"
 class TransformersChat:
     """A local Hugging Face model, answering in the OpenAI Chat Completions shape.
 
-    Turns that solve or check a problem get `long_tokens`; every other turn (claiming, waiting)
-    gets `short_tokens` and larger batches, so quick turns never wait for a long solution.
-    Batches are also capped at `max_batch_tokens` padded prompt tokens, because conversations
+    Every turn may write up to `max_tokens`, as in an ordinary agent loop. Batches are capped at `max_batch_tokens` padded prompt tokens, because conversations
     grow as agents work: 16 prompts of 3000 tokens ran a T4 out of memory.
 
     Prompts are read in chunks of `prefill_chunk` tokens. With padding, transformers cannot use the
@@ -189,11 +174,11 @@ class TransformersChat:
     as a context limit would (its response carries "error": TOO_LONG).
     """
 
-    def __init__(self, model, tok, long_tokens=1536, short_tokens=256, temperature=0.7, batch_size=8, short_batch_size=32,
-                 max_batch_tokens=12000, prefill_chunk=1024):
+    def __init__(self, model, tok, max_tokens=1536, temperature=0.7, batch_size=8, max_batch_tokens=12000,
+                 prefill_chunk=1024):
         self.model, self.tok = model, tok
-        self.long_tokens, self.short_tokens, self.temperature = long_tokens, short_tokens, temperature
-        self.batch_size, self.short_batch_size, self.max_batch_tokens = batch_size, short_batch_size, max_batch_tokens
+        self.max_tokens, self.temperature = max_tokens, temperature
+        self.batch_size, self.max_batch_tokens = batch_size, max_batch_tokens
         self.prefill_chunk = prefill_chunk
         self.strip = {t for t in (tok.eos_token, tok.pad_token, "<|im_end|>", "<|endoftext|>") if t}
 
@@ -202,18 +187,15 @@ class TransformersChat:
             self.tok.apply_chat_template(for_template(c), tools=tools, tokenize=False, add_generation_prompt=True)
             for c in conversations
         ]
-        long = [needs_long_answer(c, tools) for c in conversations]
         lengths = [len(ids) for ids in self.tok(prompts)["input_ids"]]
         out: list = [None] * len(prompts)
-        for is_long, tokens, size in ((True, self.long_tokens, self.batch_size), (False, self.short_tokens, self.short_batch_size)):
-            group = [i for i in range(len(prompts)) if long[i] == is_long]
-            for batch in token_batches(lengths, group, size, self.max_batch_tokens):
-                split_on_failure(
-                    lambda idx: self._batch(idx, prompts, tokens, tools, out),
-                    batch,
-                    self._out_of_memory,
-                    lambda i: out.__setitem__(i, {"error": TOO_LONG, "usage": {"prompt_tokens": lengths[i], "completion_tokens": 0}}),
-                )
+        for batch in token_batches(lengths, list(range(len(prompts))), self.batch_size, self.max_batch_tokens):
+            split_on_failure(
+                lambda idx: self._batch(idx, prompts, tools, out),
+                batch,
+                self._out_of_memory,
+                lambda i: out.__setitem__(i, {"error": TOO_LONG, "usage": {"prompt_tokens": lengths[i], "completion_tokens": 0}}),
+            )
         return out
 
     @staticmethod
@@ -225,14 +207,14 @@ class TransformersChat:
         torch.cuda.empty_cache()
         return True
 
-    def _batch(self, idx: list, prompts: list, max_new_tokens: int, tools: Optional[list], out: list) -> None:
+    def _batch(self, idx: list, prompts: list, tools: Optional[list], out: list) -> None:
         import torch
 
         enc = self.tok([prompts[i] for i in idx], return_tensors="pt", padding=True).to(self.model.device)
         with torch.inference_mode():
             chunking = {"prefill_chunk_size": self.prefill_chunk} if self.prefill_chunk else {}
             gen = self.model.generate(
-                **enc, max_new_tokens=max_new_tokens, do_sample=True, temperature=self.temperature,
+                **enc, max_new_tokens=self.max_tokens, do_sample=True, temperature=self.temperature,
                 top_p=0.95, pad_token_id=self.tok.pad_token_id, **chunking,
             )
         new = gen[:, enc["input_ids"].shape[1]:]

@@ -38,8 +38,8 @@ AGENTS = 5                              # per swarm; the vote baseline uses as m
 QUORUM = 3
 ACCEPT_QUALITY = 0.9                    # Qwen2.5-7B rates generously (see docs/findings.md)
 TEMPERATURE = 0.7
-LONG_TOKENS, SHORT_TOKENS = 1536, 256   # solving or checking / any other turn
-BATCH_SIZE, SHORT_BATCH_SIZE = 8, 32    # most conversations per batch (solving / other turns)
+MAX_TOKENS = 1536                       # most tokens the model may write per turn
+BATCH_SIZE = 8                          # most conversations per batch
 MAX_BATCH_TOKENS = 12000                # most padded prompt tokens per batch; lower it if the GPUs run out of memory
 PREFILL_CHUNK = 1024                    # prompts are read in pieces of this many tokens, so long conversations fit
 # Optional: use an OpenAI-compatible endpoint (vLLM, OpenRouter, an API) instead of the local model.
@@ -84,7 +84,7 @@ if BASE_URL:
     from openai import OpenAI
 
     client = OpenAI(base_url=BASE_URL, api_key=UserSecretsClient().get_secret("OPENAI_API_KEY"))
-    chat = OpenAIChat(client, API_MODEL, max_tokens=LONG_TOKENS, temperature=TEMPERATURE)
+    chat = OpenAIChat(client, API_MODEL, max_tokens=MAX_TOKENS, temperature=TEMPERATURE)
 else:
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     import torch
@@ -96,8 +96,7 @@ else:
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
     model = AutoModelForCausalLM.from_pretrained(MODEL, dtype=torch.float16, device_map="auto").eval()
-    chat = TransformersChat(model, tok, LONG_TOKENS, SHORT_TOKENS, TEMPERATURE, BATCH_SIZE, SHORT_BATCH_SIZE, MAX_BATCH_TOKENS,
-                            PREFILL_CHUNK)
+    chat = TransformersChat(model, tok, MAX_TOKENS, TEMPERATURE, BATCH_SIZE, MAX_BATCH_TOKENS, PREFILL_CHUNK)
 """)
 
 md("""
