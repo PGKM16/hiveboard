@@ -168,7 +168,7 @@ def test_no_timeout_by_default():
 
 def test_a_decision_keeps_its_trips(tmp_path):
     path = str(tmp_path / "b.db")
-    board = Board.open(path, Config(max_trips=2))
+    board = Board.open(path, Config(max_trips=2, follow_half=1e9))
     d = board.post_task("x", "q", priority=1e6, decision=True)
     board.claim_next("a")
     board.submit_candidate("a", d, "A", "A", 1.0)
