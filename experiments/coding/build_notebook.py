@@ -26,7 +26,6 @@ Compared with, from independent agents that have the same tools and instructions
 * the **first program that passes the examples**: cheap, and the rule to beat,
 * a **vote** by behaviour, also stopping at 3 programs that behave alike.
 
-It also compares two wordings of quorbee's instructions: the current one makes agents write out their working twice.
 
 **Setup:** *Internet on*, no GPU. Add your OpenRouter key under *Add-ons → Secrets* as `OPENROUTER_API_KEY` and attach it. The notebook runs programs the model writes; Kaggle's throwaway machine is the right place for that, your own computer is not.
 """)
@@ -39,7 +38,6 @@ MAX_TOKENS = 8000                       # most tokens per model call, reasoning 
 SEED = 0
 AGENTS = 5                              # per swarm, and independent agents per problem
 QUORUM = 3
-OLD_WORDING_AGENTS = 2                  # independent agents per problem with quorbee's current wording; 0 = skip
 
 BASE_URL = "https://openrouter.ai/api/v1"
 KEY_NAME = "OPENROUTER_API_KEY"
@@ -147,16 +145,9 @@ save("swarm.json", swarms)
 bill()
 """)
 
-md("## quorbee's current wording, for comparison (last, so a spent budget costs the least here)")
-code("""
-old = run_alone(problems, chat, settings, OLD_WORDING_AGENTS, coding_kit(problems, probes, short=False), SEED + 1) if OLD_WORDING_AGENTS else [[] for _ in problems]
-save("alone_current_wording.json", old)
-bill()
-""")
-
 md("## Results")
 code("""
-text, summary = analyze(problems, swarms, alone, old, settings)
+text, summary = analyze(problems, swarms, alone, settings)
 with open("graded.json", "w") as f:
     json.dump(summary.pop("graded"), f)
 with open("summary.json", "w") as f:
@@ -171,7 +162,7 @@ md("""
 * **checks** shows whether agents that can run a program tell right from wrong ones. In maths they accepted 12 of 15 wrong answers.
 * With 50 problems, differences below about 15 points are mostly chance; look at who is right where the other is wrong.
 * If the budget ran out, unfinished boards count with their leading option or as wrong: raise `MAX_COST` before drawing conclusions.
-* `swarm.json`, `alone.json`, `alone_current_wording.json` and `graded.json` hold every conversation and grade, `summary.json` the numbers.
+* `swarm.json`, `alone.json` and `graded.json` hold every conversation and grade, `summary.json` the numbers.
 """)
 
 nb["cells"] = cells

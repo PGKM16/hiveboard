@@ -6,11 +6,14 @@ In maths, a swarm only tied with a majority vote, because checking an answer is 
 
 1. **Problems:** 50 easy and medium problems from LiveCodeBench's newest file (2025) whose programs read stdin. They appeared after GPT-4o mini's training data ends. Hidden tests grade the outcome; no agent and no rule sees them.
 2. **Agents** have quorbee's tools and `run_code`, which runs a program on the problem's examples or on any input. An agent checking a proposal can run it too.
-3. **When two programs are the same option** (`option_key`): they print the same on the examples and on about 8 further inputs, written once per problem by the model, without expected outputs. A program that fails an example is no option.
+3. **When two programs are the same option** (`option_key`): they print the same on the examples and on about 8 further inputs, written once per problem by the model, without expected outputs. A program that fails an example is rejected with the reason.
 4. **Compared with independent agents,** which have the same tools and instructions but work alone: a single agent, the first program that passes the examples, a vote by behaviour, and that vote stopping at 3 alike.
-5. **Two wordings** of quorbee's instructions are compared with single agents: the current one, which makes agents write out their working twice, and a shorter one. The library changes only if the shorter one is cheaper and not worse. The swarm and the independent agents above both use the shorter one.
 
 The rule to beat is the first program that passes the examples: it costs a fifth of a vote.
+
+## Result
+
+Run once with quorbee 0.9.0 ([findings](../../docs/findings.md), section 8): swarm 35 of 50, single agents 70 %, vote 38 of 50; the swarm cost over four times as much as a single agent. That run also compared a shorter wording of the instructions, which saved nothing and has been removed. The code now uses 0.10.0: rejected agents read the reason, a decision ends after 20 trips, and agents get only the tools that fit their task. It has not been run again.
 
 ## Running it
 

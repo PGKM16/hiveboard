@@ -1,6 +1,6 @@
 # Findings
 
-What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and four small live runs, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
+What we tested, what we found, and how it shaped quorbee. These are early results from simulations, one calibrated model and five small live runs, meant to ground the design, not to prove it. Everything here can be reproduced from this repository.
 
 ## The question
 
@@ -171,14 +171,36 @@ Swarm and vote differed on 6 problems and won 3 each.
 * **Agents no longer solve worse with tools.** Their first three proposals were right 64 % of the time, as were solutions without tools.
 * **The mechanism is reliable.** 48 of 50 swarms decided.
 * **Inspection hardly filtered.** Inspectors accepted all 13 right answers, but also 12 of 15 wrong ones. In maths, checking an answer is about as hard as finding it.
-* **The working is written twice,** in the reply and again as the proposal's content, because the instructions ask for both. This is a large part of the extra cost. A shorter wording is compared in `experiments/coding/` before the library changes.
+* **The working is written twice,** in the reply and again as the proposal's content, because the instructions ask for both. This is a large part of the extra cost. A shorter wording did not save anything when measured (section 8).
 * **Hard problems are expensive.** The 9 problems not decided within 9 rounds took almost half the money, and the swarm did no better on them than the vote.
 
-**So for answers that can simply be counted, a vote is the better tool.** A swarm can only earn its cost where checking is easier than solving, or where answers cannot be counted. `experiments/coding/` tests the first case; the second is untested.
+**So for answers that can simply be counted, a vote is the better tool.** A swarm can only earn its cost where checking is easier than solving, or where answers cannot be counted. Section 8 tests the first case; the second is untested.
+
+## 8. In coding, a swarm does no better than a single agent
+
+GPT-4o mini on 50 easy and medium LiveCodeBench problems from 2025. All agents could run programs, and hidden tests graded them (`experiments/coding/`, quorbee 0.9.0). No call failed or was cut off.
+
+| | correct | cost per problem |
+|---|---|---|
+| swarm of 5 (9 undecided) | 35 of 50 | $0.0244 |
+| single agent (mean of 5) | 70 % | **$0.0053** |
+| first program that passes the examples | 35 of 50 | $0.0178 |
+| vote of 5 | 38 of 50 | $0.0263 |
+| vote that stops at 3 alike | 38 of 50 | $0.0242 |
+
+* **There was little to decide.** On 32 problems all five independent agents were right, on 12 none. The vote reached the ceiling of 38, but a lead of 3 problems can be chance.
+* **Running programs did not make checking better.** Inspectors accepted 9 of 10 right programs and all 4 wrong ones. The sample is small. They tried inputs of their own and almost never ran the examples.
+* **The shorter instructions saved nothing:** 5,681 against 5,678 generated tokens per agent, 72 % against 70 % right. They are not adopted.
+* **Rejected agents did not learn why.** A program that failed an example was dropped without a reason, and the agent started over. The 8 problems that no independent agent solved took 64 % of the swarm's money.
+* **Tools were confused.** 296 of about 1,630 tool calls were `complete_task`, nearly all on decision tasks, where it does not apply.
+
+Changed since, in 0.10.0: an `option_key` can give a reason and the agent keeps its task; `max_trips` ends a hopeless decision; `schemas(provider, task)` offers only the tools that fit the task. In this run, a limit of 20 trips would have saved at least half of the swarm's money and lost 3 of its 41 decisions; in the maths run it would have lost none of 48. These changes cut waste. They have not been measured with a real model, and we do not expect them to make a swarm beat a vote.
+
+**No live run so far shows a swarm beating a vote.** The remaining question is decisions whose answers cannot be counted; see [the plan](plan-open-decisions.md).
 
 ## Limits
 
-* Few models and one task type (maths). In no live run with agents using the tools on their own (sections 5 to 7) did the swarm do better than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
+* Few models and two task types (maths and small programs). In no live run with agents using the tools on their own (sections 5 to 8) did the swarm do better than a majority vote. Stronger models and other tasks may judge better or worse and be more or less sycophantic.
 * In the simulations, better options are found more often, and sycophancy is modelled as a pull toward approval. The scrutiny effect of negative cues (section 3) is not modelled.
 * Free discussion is simulated as agents updating toward a mix of their own judgement and popularity. Real debates between LLMs are richer.
 * Division of labour by response thresholds is implemented but not yet tested.

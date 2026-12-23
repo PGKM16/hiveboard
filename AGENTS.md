@@ -36,6 +36,9 @@ The promise: agents of similar skill reach **one shared approach** reliably and 
 | `option_key` on the board, not a smarter default | The same answer under three spellings cost a swarm with a strong model twice the calls. What counts as the same depends on the task (equal numbers, same tests pass), so whoever sets up the swarm supplies it. The agent is told its own spelling back, so it doesn't learn that others found the option |
 | `assess_candidate` takes no key | An agent holds one inspection at a time, so the key was redundant; retyping it caused every tool error in the strong-model run |
 | Scores read from digit probabilities | Calibration must not depend on a model following an output format |
+| Rejections carry a reason and the agent keeps its task | Without one, agents repeated the same mistake; 8 hopeless coding problems took 64 % of the swarm's money. The reason is about the agent's own proposal only (rule 2) |
+| `max_trips`, off by default | 20 trips would have halved the cost of the coding run and lost 3 of 89 decisions over two runs; the right number depends on the size of the swarm |
+| No shorter instructions | Measured on single agents: no fewer tokens |
 
 Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 0.11 (blind-check AUC 0.81) and sycophancy s ≈ 0.2. Models rate generously, so `accept_quality` must be set relative to the model (0.9 worked for this one; 0.6 accepted two thirds of wrong solutions).
 
@@ -55,6 +58,7 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 | `experiments/calibration/` | Kaggle notebook measuring judgement and sycophancy of a real model |
 | `experiments/swarm/` | notebook: swarms of real model agents using the tools on their own, against a majority vote; through an API or on Kaggle GPUs |
 | `experiments/coding/` | notebook: swarms that write and run programs, against independent agents and a vote by behaviour |
+| `docs/plan-open-decisions.md` | the next experiment: open-ended decisions, with criteria for success and failure |
 | `docs/findings.md` | results summary; update it when new evidence changes a decision |
 
 The simulations run the library's own decision code, so their results describe what the library does. Keep it that way: don't reimplement mechanisms inside `sim/`.
@@ -77,7 +81,7 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 Ordered by importance for real use with current frontier models:
 
 1. **Pluggable quality.** `option_key` decides when two proposals are the same option (e.g. "which tests pass" for code). Still missing: an assessor for quality (tests, linters, a build; an LLM rating as fallback).
-2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. In `experiments/swarm/`, Qwen2.5-7B used the tools on its own on MATH and lost to a majority vote twice (`docs/findings.md`, section 5). Don't tune the library further to this model. A strong model (DeepSeek V4.1 Flash) used the tools well but solved every contest problem it finished (section 6). GPT-4o mini tied with the vote at a higher cost (section 7), so more maths runs won't help. Next: `experiments/coding/` (built, not yet run), where solutions can be checked by running them; then decisions whose answers cannot be counted, such as design choices; then frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
+2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. In `experiments/swarm/`, Qwen2.5-7B used the tools on its own on MATH and lost to a majority vote twice (`docs/findings.md`, section 5). Don't tune the library further to this model. A strong model (DeepSeek V4.1 Flash) used the tools well but solved every contest problem it finished (section 6). GPT-4o mini tied with the vote at a higher cost (section 7), so more maths runs won't help. In coding, with programs agents could run, it did no better than a single agent (section 8). Next: decisions whose answers cannot be counted, following `docs/plan-open-decisions.md`; its criteria for success and failure are fixed before the run. Only if that succeeds: frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
 3. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
 4. **Calibrate more models and task types** with `experiments/calibration/`.
 

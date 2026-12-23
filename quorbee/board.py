@@ -47,12 +47,16 @@ class Config:
     # nest-site decisions
     quorum: float = 3  # agents committed to one site at the same time; 0 < quorum < 1 = share of scouts
     scouts: Optional[int] = None  # agents that may take part in a decision; None = all
+    max_trips: Optional[int] = None  # explorations, inspections and rejected proposals per decision; None = no limit
     accept_quality: float = 0.5  # minimum perceived quality (0..1) to dance
     dance_max: float = 1.0  # dance strength for a perfect site
     attrition: float = 0.01  # dance strength lost per time unit
     follow_half: float = 8.0  # total dance strength at which following is a coin flip (calibrated: 8 best)
     # crashed agents
     claim_timeout: Optional[float] = None  # time after which a claimed task or decision action goes back; None = never
+
+
+REPORT_WITH = {"work": "complete_task", "explore": "submit_candidate", "inspect": "assess_candidate"}  # by kind of task
 
 
 @dataclass
@@ -63,7 +67,7 @@ class Task:
     priority: float
     depends_on: list[str]
     opened_at: float
-    status: str = "open"  # open | claimed | done
+    status: str = "open"  # open | claimed | done | undecided (a decision that used up max_trips)
     claimed_by: Optional[str] = None
     result: Optional[str] = None
     nest: Optional[NestSiteDecision] = None  # set on decision tasks
@@ -71,6 +75,7 @@ class Task:
     claimed_at: Optional[float] = None
     expired_by: Optional[str] = None  # work tasks: agent whose claim timed out; may still finish it
     expired: dict[str, dict] = field(default_factory=dict)  # decision tasks: timed-out actions, still accepted
+    trips: int = 0  # decision tasks: explorations, inspections and rejected proposals so far
 
     @property
     def decision(self) -> bool:
@@ -79,6 +84,11 @@ class Task:
 
 class BoardError(Exception):
     """Raised when an agent makes an invalid move (wrong task, not claimed, ...)."""
+
+
+class Rejected(Exception):
+    """Raise this in an option_key to turn a proposal down; the agent reads the message, keeps its
+    task and can improve. Say what is wrong with the proposal, never what others proposed."""
 
 
 class Board:
@@ -93,7 +103,8 @@ class Board:
         """option_key decides which proposals are the same option. It gets a proposal as a dict
         (task_id, type, description, content, key as the agent wrote it, and known: the keys of
         the options so far) and returns the key to file it under: one of `known` if it is the
-        same option, a new one otherwise, or None if the proposal is unusable. Without it, the
+        same option, a new one otherwise. If the proposal is unusable, it raises Rejected with the
+        reason, or returns None; the agent keeps its task and can submit again. Without it, the
         agents' own keys are compared as they are. It is code, so a board file does not keep it:
         pass it again to Board.open. It may be called more than once for a proposal."""
         self.config = config or Config()
@@ -160,10 +171,11 @@ class Board:
         agent_id: Optional[str] = None,
         quorum: Optional[float] = None,
         scouts: Optional[int] = None,
+        max_trips: Optional[int] = None,
     ) -> str:
         """Add a task. With decision=True it is solved by nest-site selection.
 
-        quorum and scouts override the board's Config for this decision only, e.g.
+        quorum, scouts and max_trips override the board's Config for this decision only, e.g.
         scouts=100, quorum=0.3 for a large swarm: 100 agents take part, the rest wait for
         the result, and an option wins once 30 of the scouts back it at the same time.
         """
@@ -172,9 +184,10 @@ class Board:
             missing = [d for d in deps if d not in self._tasks]
             if missing:
                 raise BoardError(f"unknown dependencies: {missing}")
-            if not decision and (quorum is not None or scouts is not None):
-                raise BoardError("quorum and scouts only apply to decision tasks")
-            overrides = {k: v for k, v in (("quorum", quorum), ("scouts", scouts)) if v is not None}
+            settings = {"quorum": quorum, "scouts": scouts, "max_trips": max_trips}
+            overrides = {k: v for k, v in settings.items() if v is not None}
+            if overrides and not decision:
+                raise BoardError("quorum, scouts and max_trips only apply to decision tasks")
             try:
                 nest = (
                     NestSiteDecision(replace(self.config, **overrides), self._clock, self._rng) if decision else None
@@ -215,6 +228,7 @@ class Board:
                     action = task.nest.next_action(agent_id)
                     if action is None:
                         continue
+                    task.trips += 1
                     task.pending[agent_id] = {**action, "at": now}
                     task.expired.pop(agent_id, None)
                     self._record(agent_id, action["action"] + "s", task.id, **({"key": action["key"]} if "key" in action else {}))
@@ -255,6 +269,7 @@ class Board:
                 task.pending.pop(agent_id, None) or task.expired.pop(agent_id, None)
             ) is not None:
                 self._record(agent_id, "released", task.id)
+                self._stop_if_spent(task)
                 return {"task_id": task.id, "status": task.status}
             task = self._claimed(task_id, agent_id)
             task.status, task.claimed_by, task.claimed_at = "open", None, None
@@ -271,12 +286,15 @@ class Board:
         key identifies the option, e.g. the final answer in canonical form, so that the
         same answer found by different agents counts as the same site. key=None means
         nothing usable was found. quality (0..1) is the agent's own assessment.
-        The board's option_key, if set, has the last word on the key.
+        The board's option_key, if set, has the last word on the key. If it turns the proposal
+        down, the answer has the reason under "rejected" and the agent keeps its task.
         """
-        filed, known = key, None
+        filed, known, reason = key, None, None
         while True:
             with self._lock:
                 task, action = self._decision_action(task_id, agent_id, "explore", take=False)
+                if action is not None and reason is not None:
+                    return self._reject(task, action, agent_id, reason)
                 current = list(task.nest.sites)
                 if action is None or self._option_key is None or key is None or known == current:
                     if action is not None:
@@ -288,8 +306,14 @@ class Board:
                 known = current
                 proposal = {"task_id": task.id, "type": task.type, "description": task.description,
                             "content": content, "key": str(key), "known": list(known)}
-            filed = self._option_key(proposal)  # outside the lock: it may run tests, and other agents go on meanwhile
-            filed = None if filed is None else str(filed)
+            try:
+                filed = self._option_key(proposal)  # outside the lock: it may run tests, and other agents go on meanwhile
+                if filed is None:
+                    reason = "it is not a usable solution to this task"
+                else:
+                    filed = str(filed)
+            except Rejected as e:
+                reason = str(e) or "it is not a usable solution to this task"
 
     def assess_candidate(self, agent_id: str, task_id: str, quality: float) -> dict:
         """Report an inspecting agent's own quality rating (0..1) of the site it was sent to."""
@@ -384,6 +408,32 @@ class Board:
                 if now - action["at"] > limit:
                     task.expired[agent] = task.pending.pop(agent)
                     self._record(None, "expired", task.id, held_by=agent)
+                    self._stop_if_spent(task)
+
+    def _stop_if_spent(self, task: Task) -> None:
+        """End a decision that has used up its trips, once nobody is still working on it."""
+        limit = task.nest.config.max_trips
+        if task.status == "open" and limit is not None and task.trips >= limit and not task.pending:
+            task.status = "undecided"
+            task.expired.clear()
+            self._record(None, "stopped", task.id, trips=task.trips)
+
+    def _reject(self, task: Task, action: dict, agent_id: str, reason: str) -> dict:
+        """Turn a proposal down. The agent keeps its task and can submit again while trips are left."""
+        task.trips += 1
+        task.expired.pop(agent_id, None)
+        limit = task.nest.config.max_trips
+        again = limit is None or task.trips < limit
+        if again:
+            task.pending[agent_id] = {**action, "at": self._clock()}
+        else:
+            task.pending.pop(agent_id, None)
+        self._record(agent_id, "rejected", task.id, reason=reason[:200])
+        self._stop_if_spent(task)
+        answer = {"task_id": task.id, "status": task.status, "rejected": reason}
+        if again:
+            answer["next"] = "You still have this task. Fix the problem and call submit_candidate again, or with key null to give up."
+        return answer
 
     def _learn(self, agent_id: str, task_type: str, success: bool) -> None:
         c = self.config
@@ -408,6 +458,9 @@ class Board:
         if any(self._tasks[d].status != "done" for d in task.depends_on):
             return False
         if task.decision:  # non-scouts do not even see the decision task
+            limit = task.nest.config.max_trips
+            if limit is not None and task.trips >= limit:
+                return False
             return agent_id not in task.pending and task.nest.site_of(agent_id) is None and task.nest.is_scout(agent_id)
         return True
 
@@ -416,7 +469,10 @@ class Board:
         if task is None:
             raise BoardError(f"unknown task {task_id}")
         if task.decision:
-            raise BoardError(f"{task_id} is a decision task: use submit_candidate or assess_candidate")
+            action = task.pending.get(agent_id) or task.expired.get(agent_id)
+            if action is None:
+                raise BoardError(f"you hold no task on {task_id}; call claim_next")
+            raise BoardError(f"{task_id} is an {action['action']!r} task, not 'work': report with {REPORT_WITH[action['action']]}")
         if task.status == "open" and task.expired_by == agent_id:
             task.status, task.claimed_by, task.expired_by = "claimed", agent_id, None  # late, but nobody took it over
         if task.status != "claimed" or task.claimed_by != agent_id:
@@ -427,15 +483,19 @@ class Board:
         """The decision task an agent reports on and the action it was given, None if the swarm has
         decided meanwhile. Raises if it was not asked to do this. `take` ends the action."""
         task = self._tasks.get(task_id)
-        if task is None or not task.decision:
-            raise BoardError(f"{task_id} is not a decision task")
+        if task is None:
+            raise BoardError(f"unknown task {task_id}")
+        if not task.decision:
+            raise BoardError(f"{task_id} is a 'work' task: report with complete_task")
         if task.status != "open":
             task.pending.pop(agent_id, None)
             return task, None  # decided meanwhile: the report is simply not needed any more
         held = task.pending if agent_id in task.pending else task.expired  # late reports still count
         action = held.get(agent_id)
-        if action is None or action["action"] != kind:
+        if action is None:
             raise BoardError(f"you were not asked to {kind} on {task_id}; call claim_next")
+        if action["action"] != kind:
+            raise BoardError(f"you were asked to {action['action']} on {task_id}: report with {REPORT_WITH[action['action']]}")
         if take:
             del held[agent_id]
         return task, action
@@ -450,6 +510,7 @@ class Board:
             for discoverer in site.discoverers:
                 self._learn(discoverer, task.type, True)
             self._record(None, "decided", task.id, key=nest.winner, supporters=len(nest.advocates(nest.winner)))
+        self._stop_if_spent(task)
         return {
             "task_id": task.id,
             "status": task.status,
@@ -461,7 +522,7 @@ class Board:
         state = {
             k: getattr(task, k)
             for k in ("id", "type", "description", "priority", "depends_on", "opened_at", "status", "claimed_by",
-                      "result", "pending", "claimed_at", "expired_by", "expired")
+                      "result", "pending", "claimed_at", "expired_by", "expired", "trips")
         }
         if task.nest is not None:
             state["nest"] = {"config": asdict(task.nest.config), **task.nest.state()}

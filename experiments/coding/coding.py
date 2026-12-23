@@ -34,7 +34,7 @@ from typing import Callable, Optional
 import sandbox
 from swarm import Kit, Settings, _auc, run_swarms
 
-from quorbee import AgentTools
+from quorbee import AgentTools, Rejected
 
 # ---------------------------------------------------------------- problems
 
@@ -112,10 +112,12 @@ def passes(code: str, tests) -> bool:
     return True
 
 
-def behaviour(code: str, problem: Problem, probes: list) -> Optional[str]:
-    """A name for what a program does; None if it fails an example."""
-    if not passes(code, problem.examples):
-        return None
+def behaviour(code: str, problem: Problem, probes: list) -> str:
+    """A name for what a program does. A program that fails an example is rejected with what went wrong."""
+    for given, expected in problem.examples:
+        status, out, err = sandbox.run(code, given)
+        if status != "ok" or not same_output(out, expected):
+            raise Rejected(f"it fails an example test ({status}). Input:\n{given[:400]}\nExpected:\n{expected[:400]}\nPrinted:\n{out[:400]}\n{err[-400:]}")
     seen = [(status, out.split() if status == "ok" else []) for status, out, _ in (sandbox.run(code, p) for p in probes)]
     return "program-" + hashlib.sha256(json.dumps(seen).encode()).hexdigest()[:8]
 
@@ -188,26 +190,15 @@ SYSTEM = (
     "examples and on inputs of your own, before you submit or rate one. A program can pass the examples and still "
     "be wrong or too slow for large inputs. As the key, name the program's approach in a few words."
 )
-# Candidate for the library: its current wording makes agents write out their working twice, once in the
-# reply and once more for the board.
-SHORT = {
-    "explore": "Solve this yourself first: write out your full step-by-step working in your reply, as you would without any "
-    "tools. Only when you have finished, call submit_candidate with the solution itself and no more explanation than "
-    "another agent needs to check it, a short canonical key for its outcome (e.g. the final answer) so identical "
-    "outcomes are recognised, and your honest quality estimate from 0 (certainly wrong) to 1 (certainly right).",
-}
-SHORT_CONTENT = "the solution itself, with no more explanation than another agent needs to check it"
 
 
-def coding_kit(problems: list, probes: list, short: bool = True, workers: int = 8) -> Kit:
+def coding_kit(problems: list, probes: list, workers: int = 8) -> Kit:
     by_text = {p.text: (p, q) for p, q in zip(problems, probes)}
     return Kit(
         task_type="code",
         system=SYSTEM,
         option_key=lambda proposal: behaviour(program(proposal["content"]), *by_text[proposal["description"]]),
         tools=lambda board, agent_id, text: CodingTools(board, agent_id, by_text[text][0]),
-        instructions=SHORT if short else {},
-        content=SHORT_CONTENT if short else None,
         workers=workers,
     )
 
@@ -215,7 +206,8 @@ def coding_kit(problems: list, probes: list, short: bool = True, workers: int = 
 def run_alone(problems: list, chat: Callable, settings: Settings, n: int, kit: Kit, seed: int = 0, log=print) -> list:
     """n agents per problem, each alone on its own board. An agent keeps trying until it submits a
     program that passes the examples or its calls run out. Returns n records per problem."""
-    alone = Settings(**{**vars(settings), "agents": 1, "quorum": 1, "stagger": 0})
+    alone = Settings(**{**vars(settings), "agents": 1, "quorum": 1, "stagger": 0,
+                         "max_trips": settings.max_trips and max(1, settings.max_trips // settings.agents)})
     records = run_swarms([p.text for p in problems for _ in range(n)], chat, alone, seed + 1, log=log, kit=kit)
     return [records[i * n : (i + 1) * n] for i in range(len(problems))]
 
@@ -239,15 +231,14 @@ def _choice(record: dict) -> tuple[Optional[str], Optional[str]]:
     return key, None if key is None else program(record["contents"][key])
 
 
-def analyze(problems: list, swarms: list, alone: list, old: list, settings: Settings) -> tuple[str, dict]:
-    """`alone`: records of the independent agents per problem. `old`: the same with the library's current wording."""
+def analyze(problems: list, swarms: list, alone: list, settings: Settings) -> tuple[str, dict]:
+    """`alone`: records of the independent agents per problem."""
     n, k = len(problems), len(alone[0])
     swarm = [_choice(r) for r in swarms]
     single = [[_choice(r) for r in rs] for rs in alone]
-    before = [[_choice(r) for r in rs] for rs in old]
     offered = [[(key, program(text)) for key, text in r["contents"].items()] for r in swarms]
     # every program is graded once, in parallel
-    todo = {(p, c) for p, *groups in zip(problems, *([[x] for x in swarm], single, before, offered)) for g in groups for _, c in g if c}
+    todo = {(p, c) for p, *groups in zip(problems, *([[x] for x in swarm], single, offered)) for g in groups for _, c in g if c}
     with ThreadPoolExecutor(8) as pool:
         graded = dict(zip(todo, pool.map(lambda x: passes(x[1], x[0].examples + x[0].hidden), todo)))
     right = lambda p, choice: bool(choice[1]) and graded[(p, choice[1])]
@@ -283,7 +274,6 @@ def analyze(problems: list, swarms: list, alone: list, old: list, settings: Sett
     for p, r in zip(problems, swarms):
         for e in r["history"]:
             acts[e["action"]] += 1
-            acts["unusable"] += e["action"] == "proposed" and e.get("key") is None
             if e["action"] == "assessed":
                 checks[bool(graded[(p, program(r["contents"][e["key"]]))])].append(e["quality"])
     agents = [a for r in swarms for a in r["agents"]]
@@ -303,7 +293,7 @@ def analyze(problems: list, swarms: list, alone: list, old: list, settings: Sett
         f"swarm right where the first passing program is wrong: {only(swarm_right, first_right)}, the reverse: {only(first_right, swarm_right)}",
         f"decided: {100 * statistics.mean(decided):.0f} % of swarms; right when decided: "
         f"{100 * statistics.mean([x for x, d in zip(swarm_right, decided) if d] or [0]):.0f} %",
-        f"per problem: {acts['proposed'] / n:.1f} programs submitted ({acts['unusable'] / n:.1f} failed an example), {acts['assessed'] / n:.1f} checks",
+        f"per problem: {acts['proposed'] / n:.1f} programs accepted as options, {acts['rejected'] / n:.1f} failed an example, {acts['assessed'] / n:.1f} checks",
         f"checks: accepted {accepted(checks[True])} of {len(checks[True])} right programs and {accepted(checks[False])} of {len(checks[False])} wrong ones"
         f" (AUC {'n/a' if (auc := _auc(checks[True], checks[False])) is None else format(auc, '.2f')})",
         f"tool calls: {dict(calls)}; {sum(errors.values())} returned an error",
@@ -314,18 +304,6 @@ def analyze(problems: list, swarms: list, alone: list, old: list, settings: Sett
         "graded": [{"problem": p.id, "program": c, "right": ok} for (p, c), ok in graded.items()],
         "any_right": any_right, "decided": statistics.mean(decided), "checks_right": checks[True], "checks_wrong": checks[False],
     }
-    if old and old[0]:
-        m = len(old[0])
-        wording = {}
-        for name, choices, records in (("current wording", before, old), ("short wording", [cs[:m] for cs in single], [rs[:m] for rs in alone])):
-            wording[name] = {
-                "correct": statistics.mean(right(p, c) for p, cs in zip(problems, choices) for c in cs),
-                "tokens": statistics.mean(_tokens(r) for rs in records for r in rs),
-                "cost": statistics.mean(_cost(r) for rs in records for r in rs),
-            }
-        summary["wording"] = wording
-        lines += ["", f"instructions, single agents ({m} per problem):",
-                  *[f"    {name:18}{100 * w['correct']:>6.1f} % correct{w['tokens']:>8.0f} generated tokens   ${w['cost']:.4f}" for name, w in wording.items()]]
     return "\n".join(lines), summary
 
 
@@ -360,7 +338,7 @@ class ScriptedCoder:
         self.rng = random.Random(seed)
 
     def __call__(self, conversations: list, tools: Optional[list]) -> list:
-        return [self._answer(m, tools) for m in conversations]
+        return [self._answer(m, t) for m, t in zip(conversations, tools or [None] * len(conversations))]
 
     def _answer(self, messages: list, tools) -> dict:
         usage = {"prompt_tokens": 500, "completion_tokens": 300, "cost": 0.001}
@@ -370,7 +348,7 @@ class ScriptedCoder:
         call = lambda name, **a: reply(tool_calls=[{"id": "c", "type": "function", "function": {"name": name, "arguments": json.dumps(a)}}])
         task, last = json.loads(messages[1]["content"]), messages[-1]
         if task["kind"] == "explore":
-            if last["role"] != "tool":
+            if last["role"] != "tool" or "rejected" in last["content"]:
                 code = self.rng.choices([self.RIGHT, self.SUBTLE, self.BROKEN], [5, 3, 2])[0]
                 return call("run_code", code=code, stdin=None)
             code = json.loads(messages[-2]["tool_calls"][0]["function"]["arguments"])["code"]
@@ -387,9 +365,8 @@ def dry_run(n: int = 10, seed: int = 0) -> str:
     probes, _ = write_probes(problems, chat)
     kit, quiet = coding_kit(problems, probes), lambda *_: None
     alone = run_alone(problems, chat, settings, 5, kit, seed, quiet)
-    old = run_alone(problems, chat, settings, 2, coding_kit(problems, probes, short=False), seed + 1, quiet)
     swarms = run_swarms([p.text for p in problems], chat, settings, seed, log=quiet, kit=kit)
-    return analyze(problems, swarms, alone, old, settings)[0]
+    return analyze(problems, swarms, alone, settings)[0]
 
 
 if __name__ == "__main__":

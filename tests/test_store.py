@@ -166,6 +166,20 @@ def test_no_timeout_by_default():
     assert board.claim_next("b") is None
 
 
+def test_a_decision_keeps_its_trips(tmp_path):
+    path = str(tmp_path / "b.db")
+    board = Board.open(path, Config(max_trips=2, follow_half=1e9))
+    d = board.post_task("x", "q", priority=1e6, decision=True)
+    board.claim_next("a")
+    board.submit_candidate("a", d, "A", "A", 1.0)
+    board.close()
+    again = Board.open(path)
+    again.claim_next("b")
+    assert again.submit_candidate("b", d, "B", "B", 1.0)["status"] == "undecided"
+    again.close()
+    assert Board.open(path).get_decision(d)["status"] == "undecided"
+
+
 def test_option_key_is_passed_again_on_open(tmp_path):
     path = tmp_path / "b.db"
     upper = lambda p: p["key"].upper()

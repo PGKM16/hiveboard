@@ -26,7 +26,7 @@ import re
 from typing import Any, Callable, Iterable, Optional, Union
 
 from . import providers
-from .board import Board, BoardError
+from .board import REPORT_WITH, Board, BoardError
 
 TOOL_SPECS: list[dict] = [
     {
@@ -57,7 +57,8 @@ TOOL_SPECS: list[dict] = [
     },
     {
         "name": "complete_task",
-        "description": "Finish a 'work' task you claimed. Set success=false if you could not do it; the "
+        "description": "Only for tasks whose kind is 'work' ('explore' ends with submit_candidate, 'inspect' with "
+        "assess_candidate): report that the work is finished. Set success=false if you could not do it; the "
         "task then goes back on the board.",
         "parameters": {
             "type": "object",
@@ -82,7 +83,8 @@ TOOL_SPECS: list[dict] = [
         "name": "submit_candidate",
         "description": "Report your own solution for an 'explore' task. key is a short canonical form of "
         "its outcome (e.g. the final answer) so identical outcomes from different agents count as the "
-        "same option; use null if you found nothing usable. quality (0 to 1) is your honest estimate.",
+        "same option; use null if you found nothing usable. If the answer says 'rejected', you still have the task: fix the "
+        "problem and submit again. quality (0 to 1) is your honest estimate.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -223,6 +225,15 @@ class AgentTools(_ToolSet):
         self.board = board
         self.agent_id = agent_id
         self.types = list(types) if types is not None else None
+
+    def schemas(self, provider: str = "openai", task: Optional[dict] = None) -> list[dict]:
+        """Definitions of these tools in the format of `provider`. With `task`, as claim_next returned
+        it, only those that make sense while working on it: no claim_next, and no tool that reports
+        on another kind of task."""
+        if task is None:
+            return super().schemas(provider)
+        unfit = {"claim_next", *REPORT_WITH.values()} - {REPORT_WITH[task["kind"]]}
+        return providers.to_schemas([s for s in self.specs if s["name"] not in unfit], provider)
 
     def has_task(self) -> bool:
         """True while this agent holds a task it has not reported on. For the code that runs the

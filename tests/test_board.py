@@ -10,6 +10,7 @@ from quorbee import (
     BoardError,
     Config,
     NestSiteDecision,
+    Rejected,
     anthropic_tools,
     openai_tools,
 )
@@ -405,14 +406,15 @@ def test_option_key_files_equal_proposals_together():
     assert [e["key"] for e in board.history() if e["action"] == "proposed"] == ["7", "7"]
 
 
-def test_option_key_sees_the_proposal_and_can_reject_it():
+def test_option_key_sees_the_proposal_and_can_turn_it_down():
     seen = []
     board = Board(option_key=lambda p: seen.append(p) or _number(p))
     d = board.post_task("math", "q", priority=1e6, decision=True)
     board.claim_next("a")
-    assert board.submit_candidate("a", d, "work", "seven", 1.0)["committed_to"] is None
+    assert board.submit_candidate("a", d, "work", "seven", 1.0)["rejected"]
     assert seen == [{"task_id": d, "type": "math", "description": "q", "content": "work", "key": "seven", "known": []}]
-    assert board.get_decision(d)["sites"] == [] and not board.has_task("a")
+    assert board.get_decision(d)["sites"] == [] and board.has_task("a")  # it can improve and try again
+    assert board.submit_candidate("a", d, "work", "7", 1.0)["committed_to"] == "7"
 
 
 def test_option_key_runs_again_when_another_option_arrives_meanwhile():
@@ -442,3 +444,105 @@ def test_a_failing_option_key_keeps_the_agents_task():
     with pytest.raises(RuntimeError):
         board.submit_candidate("a", d, "x", "7", 1.0)
     assert board.has_task("a") and board.get_decision(d)["sites"] == []
+
+
+def _picky(proposal):
+    if "bug" in proposal["content"]:
+        raise Rejected("test 2 fails: expected 4, got 5")
+    return proposal["key"]
+
+
+def test_a_rejected_agent_reads_the_reason_and_nothing_about_others():
+    board = Board(Config(quorum=3, follow_half=1e9), option_key=_picky)
+    d = board.post_task("code", "q", priority=1e6, decision=True)
+    board.claim_next("a"), board.claim_next("b")
+    board.submit_candidate("b", d, "fine", "b's idea", 1.0)
+    answer = AgentTools(board, "a").submit_candidate(d, "bug", "x", 1.0)
+    assert answer["rejected"] == "test 2 fails: expected 4, got 5" and "submit_candidate again" in answer["next"]
+    assert set(answer) == {"task_id", "status", "rejected", "next"} and "b's idea" not in str(answer)
+    assert board.submit_candidate("a", d, "gives up", None, 0.0)["committed_to"] is None
+    assert not board.has_task("a")
+    assert [e["action"] for e in board.history() if e["agent"] == "a"] == ["explores", "rejected", "proposed"]
+
+
+def test_rejection_restarts_the_claim_timeout_and_revives_a_late_agent():
+    now = [0.0]
+    board = Board(Config(claim_timeout=10), clock=lambda: now[0], option_key=_picky)
+    d = board.post_task("code", "q", priority=1e6, decision=True)
+    board.claim_next("a")
+    now[0] = 11.0
+    assert not board.has_task("a")
+    board.submit_candidate("a", d, "bug", "x", 1.0)
+    assert board.has_task("a")
+    now[0] = 20.0
+    assert board.has_task("a")
+
+
+def test_a_decision_ends_undecided_when_its_trips_are_used_up():
+    board = Board(Config(quorum=3, follow_half=1e9, max_trips=2))
+    d = board.post_task("x", "q", priority=1e6, decision=True)
+    after = board.post_task("x", "next", priority=1e6, depends_on=[d])
+    board.claim_next("a"), board.claim_next("b")
+    assert board.claim_next("c") is None
+    assert board.submit_candidate("a", d, "A", "A", 1.0)["status"] == "open"  # b is still at work
+    assert board.submit_candidate("b", d, "B", "B", 1.0)["status"] == "undecided"
+    decision = board.get_decision(d)
+    assert decision["status"] == "undecided" and decision["winner"] is None and len(decision["sites"]) == 2
+    assert board.claim_next("c") is None and board.task(after)["status"] == "open"  # nothing to build on
+    assert board.history()[-1]["action"] == "stopped"
+
+
+def test_the_last_trip_can_still_decide():
+    board = Board(Config(quorum=2, follow_half=1e9, max_trips=2))
+    d = board.post_task("x", "q", priority=1e6, decision=True)
+    board.claim_next("a"), board.claim_next("b")
+    board.submit_candidate("a", d, "A", "A", 1.0)
+    assert board.submit_candidate("b", d, "A", "A", 1.0)["status"] == "done"
+
+
+def test_rejections_count_as_trips():
+    board = Board(option_key=_picky)
+    d = board.post_task("code", "q", priority=1e6, decision=True, max_trips=3)
+    board.claim_next("a")
+    assert "next" in board.submit_candidate("a", d, "bug", "x", 1.0)
+    last = board.submit_candidate("a", d, "bug", "x", 1.0)
+    assert last["status"] == "undecided" and last["rejected"] and "next" not in last and not board.has_task("a")
+
+
+@pytest.mark.parametrize("leave", ["release", "timeout"])
+def test_an_agent_that_leaves_does_not_keep_a_spent_decision_open(leave):
+    now = [0.0]
+    board = Board(Config(max_trips=1, claim_timeout=10), clock=lambda: now[0])
+    d = board.post_task("x", "q", priority=1e6, decision=True)
+    board.claim_next("a")
+    if leave == "release":
+        board.release_task("a", d)
+    else:
+        now[0] = 11.0
+        board.has_task("a")
+    assert board.get_decision(d)["status"] == "undecided"
+
+
+def test_max_trips_is_checked():
+    with pytest.raises(BoardError):
+        Board().post_task("x", "q", decision=True, max_trips=0)
+    with pytest.raises(BoardError):
+        Board().post_task("x", "q", max_trips=5)
+
+
+def test_errors_name_the_right_tool():
+    board = Board(Config(follow_half=1e9))
+    d = board.post_task("x", "q", priority=1e6, decision=True)
+    w = board.post_task("y", "q", priority=1e6)
+    a = AgentTools(board, "a", types=["x"])
+    a.claim_next()
+    assert "submit_candidate" in a.complete_task(d, True)["error"]
+    assert "submit_candidate" in a.assess_candidate(d, 1.0)["error"]
+    assert "complete_task" in a.submit_candidate(w, "x", "x", 1.0)["error"]
+    assert "claim_next" in AgentTools(board, "b").complete_task(d, True)["error"]
+
+
+@pytest.mark.parametrize("kind,report", [("work", "complete_task"), ("explore", "submit_candidate"), ("inspect", "assess_candidate")])
+def test_schemas_for_a_task_offer_only_its_own_report(kind, report):
+    names = [t["function"]["name"] for t in AgentTools(Board(), "a").schemas("openai", {"kind": kind})]
+    assert sorted(names) == sorted(["post_task", "release_task", report])
