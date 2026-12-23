@@ -58,6 +58,7 @@ Measured for Qwen2.5-7B-Instruct on MATH (levels 4–5): judgement noise σ ≈ 
 | `experiments/calibration/` | Kaggle notebook measuring judgement and sycophancy of a real model |
 | `experiments/swarm/` | notebook: swarms of real model agents using the tools on their own, against a majority vote; through an API or on Kaggle GPUs |
 | `experiments/coding/` | notebook: swarms that write and run programs, against independent agents and a vote by behaviour |
+| `experiments/design/` | notebook: step 1 of the plan, whether agents can tell good designs from bad ones; designs are scored by simulators |
 | `docs/plan-open-decisions.md` | the next experiment: open-ended decisions, with criteria for success and failure |
 | `docs/findings.md` | results summary; update it when new evidence changes a decision |
 
@@ -73,7 +74,7 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 ```
 
 * Work on a branch and merge into `main` through a pull request once CI passes. Don't force-push `main`.
-* After changing the library or an experiment's `*.py`, rebuild its notebook: `python experiments/calibration/build_notebook.py`, `python experiments/swarm/build_notebook.py` and `python experiments/coding/build_notebook.py` (need `nbformat`). `python experiments/swarm/swarm.py --dry-run` (with `experiments/calibration` and the repository root on `PYTHONPATH`) checks the swarm harness without a GPU.
+* After changing the library or an experiment's `*.py`, rebuild its notebook: `python experiments/calibration/build_notebook.py`, `python experiments/swarm/build_notebook.py`, `python experiments/coding/build_notebook.py` and `python experiments/design/build_notebook.py` (need `nbformat`). `python experiments/swarm/swarm.py --dry-run` (with `experiments/calibration` and the repository root on `PYTHONPATH`) checks the swarm harness without a GPU.
 * If a change affects results, rerun the relevant simulation and update `docs/findings.md` and the README so every published number matches the code.
 
 ## Next steps
@@ -81,7 +82,7 @@ python sim/scale_sim.py 100             # large-swarm check (about a minute)
 Ordered by importance for real use with current frontier models:
 
 1. **Pluggable quality.** `option_key` decides when two proposals are the same option (e.g. "which tests pass" for code). Still missing: an assessor for quality (tests, linters, a build; an LLM rating as fallback).
-2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. In `experiments/swarm/`, Qwen2.5-7B used the tools on its own on MATH and lost to a majority vote twice (`docs/findings.md`, section 5). Don't tune the library further to this model. A strong model (DeepSeek V4.1 Flash) used the tools well but solved every contest problem it finished (section 6). GPT-4o mini tied with the vote at a higher cost (section 7), so more maths runs won't help. In coding, with programs agents could run, it did no better than a single agent (section 8). Next: decisions whose answers cannot be counted, following `docs/plan-open-decisions.md`; its criteria for success and failure are fixed before the run. Only if that succeeds: frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
+2. **End-to-end demo with real agents.** So far all experiments drove the agents through a harness. In `experiments/swarm/`, Qwen2.5-7B used the tools on its own on MATH and lost to a majority vote twice (`docs/findings.md`, section 5). Don't tune the library further to this model. A strong model (DeepSeek V4.1 Flash) used the tools well but solved every contest problem it finished (section 6). GPT-4o mini tied with the vote at a higher cost (section 7), so more maths runs won't help. In coding, with programs agents could run, it did no better than a single agent (section 8). Next: decisions whose answers cannot be counted, following `docs/plan-open-decisions.md` (step 1 is built in `experiments/design/`, not yet run); its criteria for success and failure are fixed before the run. Only if that succeeds: frontier-model agents through the MCP server, e.g. several Claude Code or Codex agents, each on its own `/mcp/<agent_id>`. Show a swarm of frontier-model agents solving a small real task (e.g. code with tests) through the tools, compared with free discussion or an orchestrator.
 3. **Test response thresholds.** Task allocation is implemented but untested. In large swarms it is also the natural way to decide who scouts.
 4. **Calibrate more models and task types** with `experiments/calibration/`.
 
